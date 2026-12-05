@@ -10,7 +10,10 @@ A class-demo HR chatbot for Discord. It answers questions using fictional HR rul
 4. For personal questions, it checks the fictional employee record and replies privately.
 5. If it cannot find an answer in the rules, it replies privately.
 
-The prototype does not create HR tickets. Download the [Excalidraw workflow diagram](docs/hr-agent-workflow.excalidraw), then open it in Excalidraw to view or edit.
+The prototype does not create HR tickets. 
+
+## Workflow
+![Excalidraw workflow diagram](media/hr-helpdesk-workflow.png)
 
 ## Requirements
 
@@ -85,7 +88,7 @@ DISCORD_HR_USER_MAP=your-discord-user-id=001
 
 Separate multiple mappings with commas. The mapping selects a fictional record; it does not verify employment identity. Do not add real HR data.
 
-## Test and run
+## Test on the CLI
 
 Run the tests and try a local mock query without an API call:
 
@@ -100,6 +103,7 @@ To use your configured model from the CLI:
 uv run team9-agent "How many paid days off do I get for my wedding?"
 ```
 
+## Run the Discord Bot gateway (to make the Bot Online)
 Start the bot from the project directory:
 
 ```sh
