@@ -1,9 +1,37 @@
 {
-  "notice": "Fictional test records. Never use this file for real employee data.",
+  "notice": "Fictional test records with team-provided names, fictional salaries, and randomized leave balances. Never use this file for real employee data.",
   "employees": [
     {
       "employee_id": "001",
-      "annual_leave_days_remaining": 12
+      "name": "Ilham",
+      "job_title": "Junior Quest Designer",
+      "working_hours_per_week": 40,
+      "annual_leave_days_remaining": 12,
+      "salary": 40000
+    },
+    {
+      "employee_id": "002",
+      "name": "Jannick",
+      "job_title": "Intern VFX Artist",
+      "working_hours_per_week": 40,
+      "annual_leave_days_remaining": 8,
+      "salary": 30000
+    },
+    {
+      "employee_id": "003",
+      "name": "My",
+      "job_title": "Senior 3D Environmental Artist",
+      "working_hours_per_week": 40,
+      "annual_leave_days_remaining": 17,
+      "salary": 70000
+    },
+    {
+      "employee_id": "004",
+      "name": "Tshering",
+      "job_title": "Chief People Officer",
+      "working_hours_per_week": 40,
+      "annual_leave_days_remaining": 6,
+      "salary": 120000
     }
   ]
 }

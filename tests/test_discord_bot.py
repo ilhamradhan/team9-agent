@@ -42,3 +42,155 @@ def test_ask_command_has_no_public_question_argument():
 
     assert command is not None
     assert command.parameters == []
+
+
+def test_contract_is_not_a_separate_slash_command():
+    from hr_agent.discord_bot import HRBot
+
+    bot = HRBot(1, 2, {})
+
+    assert bot.tree.get_command("my-contract") is None
+
+
+def test_contract_pdf_is_one_page_and_contains_demo_fields():
+    from io import BytesIO
+    import re
+
+    from hr_agent.contract import render_contract_pdf
+    from pypdf import PdfReader
+
+    pdf = render_contract_pdf(
+        {
+            "name": "Ilham",
+            "job_title": "Junior Quest Designer",
+            "working_hours_per_week": 40,
+            "salary": 40000,
+        }
+    )
+    reader = PdfReader(BytesIO(pdf))
+    text = reader.pages[0].extract_text()
+
+    assert len(reader.pages) == 1
+    assert "Team9 Games" in text
+    assert "Ilham" in text
+    assert "Junior Quest Designer" in text
+    assert "40 hours per week" in text
+    assert "Annual salary: $40,000.00 per year" in text
+    assert re.search(
+        r"Date: [A-Z][a-z]+ \d{2}, \d{4} at \d{2}:\d{2} [AP]M UTC[+-]\d{2}:\d{2}",
+        text,
+    )
+    assert "forever" in text.lower()
+    assert "fictional signature" in text.lower()
+    assert "not a real or legally valid" in text.lower()
+    assert "{{" not in text
+
+
+def test_contract_pdf_requires_salary_in_demo_record():
+    from hr_agent.contract import render_contract_pdf
+
+    with pytest.raises(ValueError, match="salary"):
+        render_contract_pdf(
+            {
+                "name": "Ilham",
+                "job_title": "Junior Quest Designer",
+                "working_hours_per_week": 40,
+            }
+        )
+
+
+def test_ask_modal_sends_contract_pdf_by_dm_without_channel_post():
+    import asyncio
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    from hr_agent.discord_bot import AskHRModal, HRBot
+
+    bot = HRBot(1, 2, {"123": "001"})
+    modal = AskHRModal(bot)
+    modal.question._value = "Please send me my employment contract."
+    user = SimpleNamespace(id=123, mention="<@123>", send=AsyncMock())
+    channel = SimpleNamespace(send=AsyncMock())
+    interaction = SimpleNamespace(
+        guild_id=1,
+        channel_id=2,
+        user=user,
+        channel=channel,
+        response=SimpleNamespace(defer=AsyncMock()),
+        followup=SimpleNamespace(send=AsyncMock()),
+    )
+
+    asyncio.run(modal.on_submit(interaction))
+
+    interaction.response.defer.assert_awaited_once_with(ephemeral=True)
+    user.send.assert_awaited_once()
+    assert user.send.await_args.kwargs["file"].filename.endswith(".pdf")
+    channel.send.assert_not_awaited()
+    interaction.followup.send.assert_awaited_once_with(
+        "I sent your fictional contract by DM.", ephemeral=True
+    )
+
+
+def test_unmapped_contract_request_stays_private_and_sends_no_pdf():
+    import asyncio
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    from hr_agent.discord_bot import AskHRModal, HRBot
+
+    bot = HRBot(1, 2, {})
+    modal = AskHRModal(bot)
+    modal.question._value = "Please send me my employment contract."
+    user = SimpleNamespace(id=999, mention="<@999>", send=AsyncMock())
+    channel = SimpleNamespace(send=AsyncMock())
+    interaction = SimpleNamespace(
+        guild_id=1,
+        channel_id=2,
+        user=user,
+        channel=channel,
+        response=SimpleNamespace(defer=AsyncMock()),
+        followup=SimpleNamespace(send=AsyncMock()),
+    )
+
+    asyncio.run(modal.on_submit(interaction))
+
+    user.send.assert_not_awaited()
+    channel.send.assert_not_awaited()
+    interaction.followup.send.assert_awaited_once()
+    assert interaction.followup.send.await_args.kwargs["ephemeral"] is True
+    assert "not linked" in interaction.followup.send.await_args.args[0].lower()
+
+
+def test_contract_dm_failure_never_posts_pdf_in_channel(monkeypatch):
+    import asyncio
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    from hr_agent import discord_bot
+
+    class FakeForbidden(Exception):
+        pass
+
+    monkeypatch.setattr(discord_bot.discord, "Forbidden", FakeForbidden)
+    bot = discord_bot.HRBot(1, 2, {"123": "001"})
+    modal = discord_bot.AskHRModal(bot)
+    modal.question._value = "Please send me my employment contract."
+    user = SimpleNamespace(id=123, mention="<@123>", send=AsyncMock(side_effect=FakeForbidden()))
+    channel = SimpleNamespace(send=AsyncMock())
+    interaction = SimpleNamespace(
+        guild_id=1,
+        channel_id=2,
+        user=user,
+        channel=channel,
+        response=SimpleNamespace(defer=AsyncMock()),
+        followup=SimpleNamespace(send=AsyncMock()),
+    )
+
+    asyncio.run(modal.on_submit(interaction))
+
+    channel.send.assert_not_awaited()
+    interaction.followup.send.assert_awaited_once_with(
+        "I couldn't DM the contract. Enable DMs from this server and try again. "
+        "No contract was posted in the channel.",
+        ephemeral=True,
+    )

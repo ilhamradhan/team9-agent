@@ -1,4 +1,6 @@
-from hr_agent.workflow import _model_settings, build_graph
+import json
+
+from hr_agent.workflow import DEMO_EMPLOYEES_FILE, _model_settings, build_graph
 
 
 def fixed_answer(question, retrieved):
@@ -181,3 +183,107 @@ def test_model_settings_preserve_legacy_deepseek_configuration(monkeypatch):
         "base_url": "https://api.deepseek.com",
         "model": "legacy-model",
     }
+
+
+def test_demo_employee_fixture_has_four_named_group_members():
+    data = json.loads(DEMO_EMPLOYEES_FILE.read_text(encoding="utf-8"))
+    records = {record["employee_id"]: record for record in data["employees"]}
+
+    assert {employee_id: record["name"] for employee_id, record in records.items()} == {
+        "001": "Ilham",
+        "002": "Jannick",
+        "003": "My",
+        "004": "Tshering",
+    }
+    for employee_id in records:
+        result = build_graph(answerer=fixed_answer).invoke(
+            {
+                "question": "How many vacation days do I have left?",
+                "employee_id": employee_id,
+            }
+        )
+        assert result["sources"] == [f"demo_employees.json#{employee_id}"]
+
+
+def test_demo_employee_fixture_has_contract_titles_and_hours():
+    data = json.loads(DEMO_EMPLOYEES_FILE.read_text(encoding="utf-8"))
+    records = {record["employee_id"]: record for record in data["employees"]}
+
+    assert {employee_id: record.get("job_title") for employee_id, record in records.items()} == {
+        "001": "Junior Quest Designer",
+        "002": "Intern VFX Artist",
+        "003": "Senior 3D Environmental Artist",
+        "004": "Chief People Officer",
+    }
+    assert {employee_id: record.get("working_hours_per_week") for employee_id, record in records.items()} == {
+        employee_id: 40 for employee_id in records
+    }
+    assert {employee_id: record.get("salary") for employee_id, record in records.items()} == {
+        "001": 40000,
+        "002": 30000,
+        "003": 70000,
+        "004": 120000,
+    }
+
+
+def test_working_hours_question_retrieves_sample_rule():
+    result = build_graph(answerer=fixed_answer).invoke(
+        {"question": "What are Team9's standard working hours?"}
+    )
+
+    assert result["sources"] == ["work_arrangements.md#Working hours"]
+
+
+def test_overtime_question_retrieves_sample_rule():
+    result = build_graph(answerer=fixed_answer).invoke(
+        {"question": "How is approved overtime exchanged for time off?"}
+    )
+
+    assert result["sources"] == ["work_arrangements.md#Overtime"]
+
+
+def test_notice_period_question_retrieves_sample_rule():
+    result = build_graph(answerer=fixed_answer).invoke(
+        {"question": "What is the notice period when leaving Team9?"}
+    )
+
+    assert result["sources"] == ["employment_policy.md#Notice period"]
+
+
+def test_contract_request_routes_to_pdf_for_mapped_employee():
+    def fail_if_called(question, retrieved):
+        raise AssertionError("Contract requests must not call the LLM.")
+
+    result = build_graph(answerer=fail_if_called).invoke(
+        {
+            "question": "Please send me my employment contract.",
+            "employee_id": "001",
+        }
+    )
+
+    assert result["intent"] == "contract"
+    assert isinstance(result.get("contract_pdf"), bytes)
+    assert result["sources"] == []
+
+
+def test_contract_request_without_mapping_returns_no_pdf():
+    result = build_graph(answerer=fixed_answer).invoke(
+        {"question": "Please send me my employment contract."}
+    )
+
+    assert result["intent"] == "contract"
+    assert result.get("contract_pdf") is None
+    assert "linked" in result["answer"].lower()
+
+
+def test_german_contract_request_routes_to_pdf():
+    result = build_graph(answerer=fixed_answer).invoke(
+        {
+            "question": "Bitte sende mir meinen Arbeitsvertrag.",
+            "employee_id": "004",
+        }
+    )
+
+    assert result["intent"] == "contract"
+    assert result["language"] == "de"
+    assert isinstance(result.get("contract_pdf"), bytes)

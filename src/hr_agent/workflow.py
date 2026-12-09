@@ -9,6 +9,8 @@ from typing import TypedDict
 
 from langgraph.graph import END, START, StateGraph
 
+from hr_agent.contract import render_contract_pdf
+
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_DOCUMENTS_DIR = PROJECT_ROOT / "data" / "hr"
 DEMO_EMPLOYEES_FILE = PROJECT_ROOT / "data" / "demo" / "demo_employees.json"
@@ -39,7 +41,7 @@ def _detect_language(question: str) -> str:
         "ich", "mein", "meine", "meiner", "mir", "mich", "und", "nicht",
         "für", "wie", "viele", "noch", "bitte", "wende", "dich", "urlaubstage",
         "resturlaub", "gehaltsabrechnung", "lohnabrechnung", "arbeitszeit",
-        "arbeitsstunden", "kündigungsfrist",
+        "arbeitsstunden", "kündigungsfrist", "arbeitsvertrag", "vertrag",
     }
     return "de" if words & german_markers else "en"
 
@@ -58,6 +60,7 @@ class HRState(TypedDict, total=False):
     retrieved: list[RetrievedSection]
     answer: str
     sources: list[str]
+    contract_pdf: bytes
 
 
 def _tokens(text: str) -> set[str]:
@@ -159,6 +162,20 @@ def _classify_question(state: HRState) -> dict[str, str]:
         "my", "mine", "i", "me", "ich", "mich", "mir", "mein", "meine", "meinen",
         "meiner", "meines",
     }
+    contract_terms = {"contract", "contracts", "agreement", "agreements", "arbeitsvertrag", "vertrag"}
+    contract_actions = {
+        "send", "download", "get", "show", "provide", "receive", "print", "email",
+        "create", "generate", "fetch", "attach", "export", "make", "want", "pdf",
+        "sende", "schick", "schicke", "bekomme", "erhalte", "zeigen", "herunterladen",
+    }
+    language = _detect_language(question)
+    if words & contract_terms and (words & personal_markers or words & contract_actions):
+        return {
+            "intent": "contract",
+            "language": language,
+            "personal_topic": "contract",
+        }
+
     is_payslip = bool(words & payslip_terms)
     balance_terms = {"balance", "remaining", "left", "noch", "übrig", "resturlaub", "resturlaubstage"}
     is_balance_question = bool(words & balance_terms) or (
@@ -250,6 +267,42 @@ def _lookup_demo_employee(state: HRState) -> dict[str, object]:
     }
 
 
+def _generate_contract_document(state: HRState) -> dict[str, object]:
+    language = state.get("language", "en")
+    employee_id = state.get("employee_id", "").strip()
+    if not employee_id:
+        answer = (
+            "Dein Discord-Konto ist keinem Demo-Datensatz zugeordnet."
+            if language == "de"
+            else "Your Discord account is not linked to a demo employee record."
+        )
+        return {"answer": answer, "sources": []}
+
+    data = json.loads(DEMO_EMPLOYEES_FILE.read_text(encoding="utf-8"))
+    employee = next(
+        (record for record in data["employees"] if record["employee_id"] == employee_id),
+        None,
+    )
+    if employee is None:
+        answer = (
+            "Für diese Mitarbeiter-ID gibt es keinen Demo-Datensatz."
+            if language == "de"
+            else "No matching employee ID exists in the demo records."
+        )
+        return {"answer": answer, "sources": []}
+
+    answer = (
+        "Dein fiktiver Vertrag ist bereit."
+        if language == "de"
+        else "Your fictional contract is ready."
+    )
+    return {
+        "answer": answer,
+        "contract_pdf": render_contract_pdf(employee),
+        "sources": [],
+    }
+
+
 def build_graph(
     documents_dir: Path = DEFAULT_DOCUMENTS_DIR,
     answerer: Answerer | None = None,
@@ -285,6 +338,7 @@ def build_graph(
     graph = StateGraph(HRState)
     graph.add_node("classify_question", _classify_question)
     graph.add_node("lookup_personal_employee", _lookup_demo_employee)
+    graph.add_node("generate_contract_document", _generate_contract_document)
     graph.add_node("retrieve_hr_documents", retrieve)
     graph.add_node("generate_answer", generate)
     graph.add_edge(START, "classify_question")
@@ -292,11 +346,13 @@ def build_graph(
         "classify_question",
         lambda state: state.get("intent", "general"),
         {
+            "contract": "generate_contract_document",
             "personal": "lookup_personal_employee",
             "general": "retrieve_hr_documents",
         },
     )
     graph.add_edge("lookup_personal_employee", END)
+    graph.add_edge("generate_contract_document", END)
     graph.add_edge("retrieve_hr_documents", "generate_answer")
     graph.add_edge("generate_answer", END)
     return graph.compile()

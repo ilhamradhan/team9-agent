@@ -1,19 +1,33 @@
 # Team 9 HR Help Desk prototype
 
-A class-demo HR chatbot for Discord. It answers questions using fictional HR rules and employee records. It is not a production HR service.
+A class-demo HR chatbot for Team9, a fictional 10-person video-game company. It answers questions using fictional HR rules and four demo employee records. It is not a production HR service.
+
+## Problem
+
+Team9's 10 employees need one place to ask HR questions and get consistent answers from company policies. This chatbot is Team9's internal HR help desk.
+
+## What the bot can do
+
+- Answer general questions about annual leave, wedding leave, remote work, equipment, working hours, overtime, and notice periods. It cites the policy section used.
+- Handle questions in English or German.
+- Privately look up the remaining annual leave for one of four mapped demo employees.
+- Create a one-page fictional contract from a fixed template and send it by DM. The PDF uses the demo employee's name, job title, hours, and salary, plus the generation date and time. The model does not write the contract.
+- Give a private fallback when no policy supports an answer.
+
+Payslips and personal work-hour or notice-period records are not included.
 
 ## How the bot works
 
 1. An employee types `/ask` in `#hr-helpdesk`.
 2. The bot opens a private form for the question.
 3. For general questions, it looks up the fictional HR rules and posts an answer with the rule it used.
-4. For personal questions, it checks the fictional employee record and replies privately.
+4. For personal questions, it checks the fictional employee record and replies privately. Contract requests create a PDF from the local template and send it by DM only. If the DM fails, the bot reports that privately without posting the file.
 5. If it cannot find an answer in the rules, it replies privately.
 
-The prototype does not create HR tickets. 
+The prototype does not create HR tickets.
 
 ## Workflow
-![Excalidraw workflow diagram](media/hr-helpdesk-workflow.png)
+![Excalidraw workflow diagram](media/hr-helpdesk-workflow.svg)
 
 ## Requirements
 
@@ -116,8 +130,9 @@ If you started it in the background, find its PID with `pgrep -af team9-hr-bot`,
 
 ## Data and limits
 
-- `data/hr/` contains fictional policy examples. Review AI-drafted fictional rules and save approved versions as policy documents before the chatbot uses them.
-- `data/demo/demo_employees.json` contains synthetic records, including employee number `001`.
+- `data/hr/` contains fictional policies about leave, remote work, equipment, working hours, overtime, and notice periods. These are demo examples, not legal guidance.
+- `data/demo/demo_employees.json` contains four demo records for the fictional 10-person company. The records use team-provided names and fictional salaries and leave balances.
+- `templates/employment_contract.md` is filled from the mapped demo record and rendered to a one-page PDF in memory. The PDF is fictional, not legally valid, and sent by DM only.
 - Matched policy questions and retrieved policy text are sent to the configured model provider. Personal-record lookups stay local to the app.
 - The CLI employee number and Discord user mapping only select a demo record; neither verifies employment.
 - The prototype has no real HR ticket system or production authentication. Do not use confidential HR data.

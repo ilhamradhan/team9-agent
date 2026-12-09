@@ -4,6 +4,7 @@ import asyncio
 import logging
 import os
 import re
+from io import BytesIO
 
 import discord
 from discord import app_commands
@@ -63,6 +64,40 @@ class AskHRModal(discord.ui.Modal, title="Ask HR"):
             return
 
         intent = result.get("intent", "general")
+        if intent == "contract":
+            pdf = result.get("contract_pdf")
+            if not isinstance(pdf, bytes) or not pdf:
+                await interaction.followup.send(
+                    result.get("answer", "Your contract is unavailable."),
+                    ephemeral=True,
+                )
+                return
+            employee_id = state.get("employee_id", "demo")
+            try:
+                await interaction.user.send(
+                    file=discord.File(
+                        BytesIO(pdf), filename=f"team9-contract-{employee_id}.pdf"
+                    )
+                )
+            except discord.Forbidden:
+                await interaction.followup.send(
+                    "I couldn't DM the contract. Enable DMs from this server and try again. "
+                    "No contract was posted in the channel.",
+                    ephemeral=True,
+                )
+                return
+            except Exception:
+                logger.exception("Contract DM failed")
+                await interaction.followup.send(
+                    "I couldn't send the contract by DM. No contract was posted in the channel.",
+                    ephemeral=True,
+                )
+                return
+            await interaction.followup.send(
+                "I sent your fictional contract by DM.", ephemeral=True
+            )
+            return
+
         sources = result.get("sources", [])
         if intent == "personal" or not sources:
             answer = result.get("answer", "Please contact HR.")
