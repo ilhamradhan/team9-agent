@@ -20,16 +20,22 @@ STOP_WORDS = {
     "where", "which", "who", "why", "with", "you", "your",
 }
 TOKEN_ALIASES = {
+    "ausstattung": {"equipment"},
     "bezahlte": {"paid"},
+    "homeoffice": {"remote"},
     "hochzeit": {"wedding"},
     "heirat": {"wedding"},
+    "jahresurlaub": {"annual", "leave"},
+    "mehrarbeit": {"overtime"},
     "tage": {"day"},
+    "überstunden": {"overtime"},
     "urlaub": {"leave", "vacation"},
     "urlaubstage": {"leave", "vacation", "day"},
     "resturlaub": {"leave", "vacation", "balance"},
     "kündigungsfrist": {"notice", "period"},
     "arbeitszeit": {"working", "hours"},
     "arbeitsstunden": {"working", "hours"},
+    "stunden": {"working", "hours"},
 }
 FALLBACK = "I couldn't find this information in the provided HR documents. Please ask HR."
 FALLBACK_DE = "Dazu finde ich in den bereitgestellten HR-Dokumenten keine Information. Bitte wende dich an HR."
@@ -311,11 +317,27 @@ def build_graph(
 
     def retrieve(state: HRState) -> dict[str, list[RetrievedSection]]:
         query = _tokens(state.get("question", ""))
+        sections = _load_sections(Path(documents_dir))
         ranked = []
-        for section in _load_sections(Path(documents_dir)):
+        heading_matches = []
+        for section in sections:
             score = len(query & _tokens(section["source"] + " " + section["content"]))
+            heading = section["source"].rsplit("#", 1)[-1]
+            heading_score = len(query & _tokens(heading))
             if score >= 2:
                 ranked.append((score, section))
+            if heading_score:
+                heading_matches.append((heading_score, section))
+
+        # A unique heading hit supports short queries; ambiguous headings still need more terms.
+        if not ranked and heading_matches:
+            best_score = max(score for score, _ in heading_matches)
+            best_matches = [
+                section for score, section in heading_matches if score == best_score
+            ]
+            if len(best_matches) == 1:
+                ranked.append((best_score, best_matches[0]))
+
         ranked.sort(key=lambda item: item[0], reverse=True)
         return {"retrieved": [section for _, section in ranked[:1]]}
 

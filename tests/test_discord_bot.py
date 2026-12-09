@@ -44,6 +44,51 @@ def test_ask_command_has_no_public_question_argument():
     assert command.parameters == []
 
 
+def test_unregistered_user_is_denied_before_ask_modal():
+    import asyncio
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    from hr_agent.discord_bot import HRBot
+
+    bot = HRBot(1, 2, {})
+    interaction = SimpleNamespace(
+        guild_id=1,
+        channel_id=2,
+        user=SimpleNamespace(id=999),
+        response=SimpleNamespace(send_message=AsyncMock(), send_modal=AsyncMock()),
+    )
+
+    asyncio.run(bot.ask(interaction))
+
+    interaction.response.send_modal.assert_not_awaited()
+    interaction.response.send_message.assert_awaited_once_with(
+        "This HR demo is available to registered Team9 members only.",
+        ephemeral=True,
+    )
+
+
+def test_registered_user_can_open_ask_modal():
+    import asyncio
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    from hr_agent.discord_bot import HRBot
+
+    bot = HRBot(1, 2, {"123": "001"})
+    interaction = SimpleNamespace(
+        guild_id=1,
+        channel_id=2,
+        user=SimpleNamespace(id=123),
+        response=SimpleNamespace(send_message=AsyncMock(), send_modal=AsyncMock()),
+    )
+
+    asyncio.run(bot.ask(interaction))
+
+    interaction.response.send_modal.assert_awaited_once()
+    interaction.response.send_message.assert_not_awaited()
+
+
 def test_contract_is_not_a_separate_slash_command():
     from hr_agent.discord_bot import HRBot
 
@@ -131,7 +176,7 @@ def test_ask_modal_sends_contract_pdf_by_dm_without_channel_post():
     )
 
 
-def test_unmapped_contract_request_stays_private_and_sends_no_pdf():
+def test_unmapped_contract_request_is_denied_before_processing():
     import asyncio
     from types import SimpleNamespace
     from unittest.mock import AsyncMock
@@ -148,7 +193,7 @@ def test_unmapped_contract_request_stays_private_and_sends_no_pdf():
         channel_id=2,
         user=user,
         channel=channel,
-        response=SimpleNamespace(defer=AsyncMock()),
+        response=SimpleNamespace(send_message=AsyncMock(), defer=AsyncMock()),
         followup=SimpleNamespace(send=AsyncMock()),
     )
 
@@ -156,9 +201,46 @@ def test_unmapped_contract_request_stays_private_and_sends_no_pdf():
 
     user.send.assert_not_awaited()
     channel.send.assert_not_awaited()
-    interaction.followup.send.assert_awaited_once()
-    assert interaction.followup.send.await_args.kwargs["ephemeral"] is True
-    assert "not linked" in interaction.followup.send.await_args.args[0].lower()
+    interaction.response.send_message.assert_awaited_once_with(
+        "This HR demo is available to registered Team9 members only.",
+        ephemeral=True,
+    )
+    interaction.response.defer.assert_not_awaited()
+    interaction.followup.send.assert_not_awaited()
+
+
+def test_unregistered_modal_submit_is_denied_without_processing():
+    import asyncio
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock, Mock
+
+    from hr_agent.discord_bot import AskHRModal, HRBot
+
+    bot = HRBot(1, 2, {})
+    bot.graph = SimpleNamespace(invoke=Mock(side_effect=AssertionError("workflow ran")))
+    modal = AskHRModal(bot)
+    modal.question._value = "What is the overtime policy?"
+    user = SimpleNamespace(id=999, mention="<@999>", send=AsyncMock())
+    channel = SimpleNamespace(send=AsyncMock())
+    interaction = SimpleNamespace(
+        guild_id=1,
+        channel_id=2,
+        user=user,
+        channel=channel,
+        response=SimpleNamespace(send_message=AsyncMock(), defer=AsyncMock()),
+        followup=SimpleNamespace(send=AsyncMock()),
+    )
+
+    asyncio.run(modal.on_submit(interaction))
+
+    interaction.response.send_message.assert_awaited_once_with(
+        "This HR demo is available to registered Team9 members only.",
+        ephemeral=True,
+    )
+    interaction.response.defer.assert_not_awaited()
+    bot.graph.invoke.assert_not_called()
+    user.send.assert_not_awaited()
+    channel.send.assert_not_awaited()
 
 
 def test_contract_dm_failure_never_posts_pdf_in_channel(monkeypatch):
@@ -194,3 +276,84 @@ def test_contract_dm_failure_never_posts_pdf_in_channel(monkeypatch):
         "No contract was posted in the channel.",
         ephemeral=True,
     )
+
+
+def test_general_answer_mentions_asker_and_links_policy_source():
+    import asyncio
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock, Mock
+
+    from hr_agent.discord_bot import AskHRModal, HRBot
+
+    bot = HRBot(1, 2, {"123": "001"})
+    bot.graph = SimpleNamespace(
+        invoke=Mock(
+            return_value={
+                "intent": "general",
+                "language": "en",
+                "answer": "Team9 grants 25 paid annual leave days. [Source: leave_policy.md#Annual leave]",
+                "sources": ["leave_policy.md#Annual leave"],
+            }
+        )
+    )
+    modal = AskHRModal(bot)
+    modal.question._value = "How many annual leave days are available?"
+    user = SimpleNamespace(id=123, mention="<@123>", send=AsyncMock())
+    channel = SimpleNamespace(send=AsyncMock())
+    interaction = SimpleNamespace(
+        guild_id=1,
+        channel_id=2,
+        user=user,
+        channel=channel,
+        response=SimpleNamespace(defer=AsyncMock()),
+        followup=SimpleNamespace(send=AsyncMock()),
+    )
+
+    asyncio.run(modal.on_submit(interaction))
+
+    posted = channel.send.await_args.args[0]
+    assert posted.startswith("<@123> ")
+    assert "[Source: Annual leave](https://github.com/ilhamradhan/team9-agent/blob/main/data/hr/leave_policy.md#annual-leave)" in posted
+    assert "leave_policy.md#Annual leave]" not in posted
+    allowed_mentions = channel.send.await_args.kwargs["allowed_mentions"]
+    assert allowed_mentions.users == [user]
+    assert allowed_mentions.roles is False
+    assert allowed_mentions.everyone is False
+    assert channel.send.await_args.kwargs["suppress_embeds"] is True
+
+
+def test_personal_answer_stays_private_without_channel_notice():
+    import asyncio
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock, Mock
+
+    from hr_agent.discord_bot import AskHRModal, HRBot
+
+    bot = HRBot(1, 2, {"123": "001"})
+    bot.graph = SimpleNamespace(
+        invoke=Mock(
+            return_value={
+                "intent": "personal",
+                "answer": "Your remaining annual leave balance is 12 days.",
+                "sources": [],
+            }
+        )
+    )
+    modal = AskHRModal(bot)
+    modal.question._value = "How many vacation days do I have left?"
+    user = SimpleNamespace(id=123, mention="<@123>", send=AsyncMock())
+    channel = SimpleNamespace(send=AsyncMock())
+    interaction = SimpleNamespace(
+        guild_id=1,
+        channel_id=2,
+        user=user,
+        channel=channel,
+        response=SimpleNamespace(defer=AsyncMock()),
+        followup=SimpleNamespace(send=AsyncMock()),
+    )
+
+    asyncio.run(modal.on_submit(interaction))
+
+    user.send.assert_awaited_once_with("Your remaining annual leave balance is 12 days.")
+    channel.send.assert_not_awaited()
+    interaction.followup.send.assert_awaited_once_with("Check your DMs.", ephemeral=True)

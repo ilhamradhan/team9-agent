@@ -8,7 +8,7 @@ Team9's 10 employees need one place to ask HR questions and get consistent answe
 
 ## What the bot can do
 
-- Answer general questions about annual leave, wedding leave, remote work, equipment, working hours, overtime, and notice periods. It cites the policy section used.
+- Answer general questions about annual leave, wedding leave, remote work, equipment, working hours, overtime, and notice periods. It mentions the asker and links to the policy section used.
 - Handle questions in English or German.
 - Privately look up the remaining annual leave for one of four mapped demo employees.
 - Create a one-page fictional contract from a fixed template and send it by DM. The PDF uses the demo employee's name, job title, hours, and salary, plus the generation date and time. The model does not write the contract.
@@ -16,11 +16,13 @@ Team9's 10 employees need one place to ask HR questions and get consistent answe
 
 Payslips and personal work-hour or notice-period records are not included.
 
+See the [demo question guide](docs/demo-questions.md) for tested English and German prompts. The test suite checks that each one reaches its expected policy or workflow.
+
 ## How the bot works
 
 1. An employee types `/ask` in `#hr-helpdesk`.
 2. The bot opens a private form for the question.
-3. For general questions, it looks up the fictional HR rules and posts an answer with the rule it used.
+3. For general questions, it looks up a rule, posts the cited answer and source link in `#hr-helpdesk`, and mentions the asker. The question text stays private.
 4. For personal questions, it checks the fictional employee record and replies privately. Contract requests create a PDF from the local template and send it by DM only. If the DM fails, the bot reports that privately without posting the file.
 5. If it cannot find an answer in the rules, it replies privately.
 
@@ -94,13 +96,15 @@ DISCORD_HR_GUILD_ID=your-server-id
 DISCORD_HR_CHANNEL_ID=your-hr-helpdesk-channel-id
 ```
 
-6. Map each test member's Discord user ID to a fictional employee number in `data/demo/demo_employees.json`:
+6. Add each demo participant's Discord user ID to the allowlist. Map it to a
+   fictional employee number in `data/demo/demo_employees.json`. Only listed IDs
+   may use `/ask` for general or personal questions.
 
 ```dotenv
 DISCORD_HR_USER_MAP=your-discord-user-id=001
 ```
 
-Separate multiple mappings with commas. The mapping selects a fictional record; it does not verify employment identity. Do not add real HR data.
+Separate multiple mappings with commas. This allowlist selects a fictional record, it does not verify a real employment identity. Do not add real HR data.
 
 ## Test on the CLI
 
@@ -134,5 +138,5 @@ If you started it in the background, find its PID with `pgrep -af team9-hr-bot`,
 - `data/demo/demo_employees.json` contains four demo records for the fictional 10-person company. The records use team-provided names and fictional salaries and leave balances.
 - `templates/employment_contract.md` is filled from the mapped demo record and rendered to a one-page PDF in memory. The PDF is fictional, not legally valid, and sent by DM only.
 - Matched policy questions and retrieved policy text are sent to the configured model provider. Personal-record lookups stay local to the app.
-- The CLI employee number and Discord user mapping only select a demo record; neither verifies employment.
+- The CLI employee number and Discord user mapping only select a demo record, neither verifies employment.
 - The prototype has no real HR ticket system or production authentication. Do not use confidential HR data.

@@ -5,6 +5,7 @@ import logging
 import os
 import re
 from io import BytesIO
+from urllib.parse import quote
 
 import discord
 from discord import app_commands
@@ -14,6 +15,7 @@ from dotenv import load_dotenv
 from hr_agent.workflow import PROJECT_ROOT, build_graph
 
 logger = logging.getLogger(__name__)
+REGISTRATION_DENIAL = "This HR demo is available to registered Team9 members only."
 
 
 def parse_discord_user_map(value: str) -> dict[str, str]:
@@ -36,6 +38,17 @@ def graph_input_for_user(question: str, user_id: int, user_map: dict[str, str]) 
     return state
 
 
+def policy_source_link(source: str, language: str) -> str:
+    policy_file, _, heading = source.partition("#")
+    anchor = re.sub(r"\s+", "-", re.sub(r"[^a-z0-9 -]", "", heading.lower()).strip())
+    label = "Quelle" if language == "de" else "Source"
+    url = (
+        "https://github.com/ilhamradhan/team9-agent/blob/main/data/hr/"
+        f"{quote(policy_file, safe='/')}#{anchor}"
+    )
+    return f"[{label}: {heading}]({url})"
+
+
 class AskHRModal(discord.ui.Modal, title="Ask HR"):
     question = discord.ui.TextInput(
         label="Your HR question",
@@ -49,6 +62,10 @@ class AskHRModal(discord.ui.Modal, title="Ask HR"):
         self.bot = bot
 
     async def on_submit(self, interaction: discord.Interaction) -> None:
+        if str(interaction.user.id) not in self.bot.user_map:
+            await interaction.response.send_message(REGISTRATION_DENIAL, ephemeral=True)
+            return
+
         await interaction.response.defer(ephemeral=True)
         question = str(self.question.value).strip()
         state = graph_input_for_user(question, interaction.user.id, self.bot.user_map)
@@ -110,14 +127,31 @@ class AskHRModal(discord.ui.Modal, title="Ask HR"):
             await self._send_privately(interaction, answer)
             return
 
+        source = sources[0]
+        language = result.get("language", "en")
+        citation_label = "Quelle" if language == "de" else "Source"
+        citation = f" [{citation_label}: {source}]"
+        answer = result["answer"]
+        if answer.endswith(citation):
+            answer = answer[:-len(citation)]
+        source_link = policy_source_link(source, language)
+        public_answer = f"{interaction.user.mention} {answer} {source_link}"
+        private_answer = f"{answer} {source_link}"
+
         channel = interaction.channel
         if channel is None:
-            await interaction.followup.send(result["answer"], ephemeral=True)
+            await interaction.followup.send(private_answer, ephemeral=True)
             return
         try:
-            await channel.send(result["answer"])
+            await channel.send(
+                public_answer,
+                allowed_mentions=discord.AllowedMentions(
+                    users=[interaction.user], roles=False, everyone=False
+                ),
+                suppress_embeds=True,
+            )
         except discord.Forbidden:
-            await interaction.followup.send(result["answer"], ephemeral=True)
+            await interaction.followup.send(private_answer, ephemeral=True)
             return
         await interaction.followup.send("Answer posted in #hr-helpdesk.", ephemeral=True)
 
@@ -128,15 +162,6 @@ class AskHRModal(discord.ui.Modal, title="Ask HR"):
             await interaction.followup.send(answer, ephemeral=True)
             return
 
-        channel = interaction.channel
-        if channel is not None:
-            try:
-                await channel.send(
-                    f"{interaction.user.mention}, this looks personal or needs HR follow-up. "
-                    "I've sent you a private reply."
-                )
-            except discord.Forbidden:
-                pass
         await interaction.followup.send("Check your DMs.", ephemeral=True)
 
 
@@ -159,6 +184,9 @@ class HRBot(commands.Bot):
             await interaction.response.send_message(
                 "Use /ask in the #hr-helpdesk channel.", ephemeral=True
             )
+            return
+        if str(interaction.user.id) not in self.user_map:
+            await interaction.response.send_message(REGISTRATION_DENIAL, ephemeral=True)
             return
         await interaction.response.send_modal(AskHRModal(self))
 

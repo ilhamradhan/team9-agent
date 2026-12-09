@@ -1,6 +1,15 @@
 import json
+from pathlib import Path
 
-from hr_agent.workflow import DEMO_EMPLOYEES_FILE, _model_settings, build_graph
+import pytest
+
+from hr_agent.workflow import (
+    DEFAULT_DOCUMENTS_DIR,
+    DEMO_EMPLOYEES_FILE,
+    _load_sections,
+    _model_settings,
+    build_graph,
+)
 
 
 def fixed_answer(question, retrieved):
@@ -250,6 +259,12 @@ def test_notice_period_question_retrieves_sample_rule():
     assert result["sources"] == ["employment_policy.md#Notice period"]
 
 
+def test_ambiguous_single_word_does_not_choose_a_random_policy():
+    result = build_graph(answerer=fixed_answer).invoke({"question": "Tell me about leave"})
+
+    assert result["sources"] == []
+
+
 def test_contract_request_routes_to_pdf_for_mapped_employee():
     def fail_if_called(question, retrieved):
         raise AssertionError("Contract requests must not call the LLM.")
@@ -287,3 +302,69 @@ def test_german_contract_request_routes_to_pdf():
     assert result["intent"] == "contract"
     assert result["language"] == "de"
     assert isinstance(result.get("contract_pdf"), bytes)
+
+
+def _documented_demo_questions():
+    guide = Path(__file__).resolve().parents[1] / "docs" / "demo-questions.md"
+    cases = []
+    for line in guide.read_text(encoding="utf-8").splitlines():
+        if not line.startswith("|"):
+            continue
+        cells = [cell.strip().strip("`") for cell in line.strip("|").split("|")]
+        if cells[0] == "Topic" or set(cells[0]) <= {"-"}:
+            continue
+        _, english, german, expected = cells
+        cases.extend(
+            [
+                ("en", english, expected),
+                ("de", german, expected),
+            ]
+        )
+    return cases
+
+
+def test_demo_question_guide_covers_every_hr_policy_section():
+    documented = {
+        expected.split(":", 1)[1]
+        for _, _, expected in _documented_demo_questions()
+        if expected.startswith("policy:")
+    }
+    actual = {section["source"] for section in _load_sections(DEFAULT_DOCUMENTS_DIR)}
+
+    assert documented == actual
+
+
+@pytest.mark.parametrize(
+    ("language", "question", "expected"),
+    _documented_demo_questions(),
+)
+def test_documented_demo_questions_reach_expected_route(language, question, expected):
+    result = build_graph(answerer=fixed_answer).invoke(
+        {"question": question, "employee_id": "001"}
+    )
+    expected_route, detail = expected.split(":", 1)
+
+    assert result["language"] == language
+    if expected_route == "policy":
+        assert result["intent"] == "general"
+        assert result["sources"] == [detail]
+    elif expected_route == "personal":
+        assert result["intent"] == "personal"
+        if detail == "leave_balance":
+            assert result["sources"] == ["demo_employees.json#001"]
+        else:
+            assert detail == "payslip"
+            assert result["sources"] == []
+            expected_word = "gehaltsabrechnung" if language == "de" else "payslip"
+            assert expected_word in result["answer"].lower()
+    elif expected_route == "contract":
+        assert detail == "private_pdf"
+        assert result["intent"] == "contract"
+        assert isinstance(result.get("contract_pdf"), bytes)
+        assert result["sources"] == []
+    else:
+        assert expected_route == "fallback"
+        assert detail == "no_policy_match"
+        assert result["intent"] == "general"
+        assert result["sources"] == []
+        assert "hr" in result["answer"].lower()
