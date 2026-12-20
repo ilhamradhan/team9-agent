@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import os
 import re
+from datetime import datetime, timezone
 from collections.abc import Callable
 from pathlib import Path
 from typing import TypedDict
@@ -14,6 +15,7 @@ from hr_agent.contract import render_contract_pdf
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_DOCUMENTS_DIR = PROJECT_ROOT / "data" / "hr"
 DEMO_EMPLOYEES_FILE = PROJECT_ROOT / "data" / "demo" / "demo_employees.json"
+TICKETS_FILE = PROJECT_ROOT / "logs" / "hr_tickets.jsonl"
 STOP_WORDS = {
     "a", "an", "and", "are", "do", "does", "for", "from", "get", "how",
     "i", "in", "is", "it", "me", "of", "on", "the", "to", "what", "when",
@@ -37,8 +39,25 @@ TOKEN_ALIASES = {
     "arbeitsstunden": {"working", "hours"},
     "stunden": {"working", "hours"},
 }
-FALLBACK = "I couldn't find this information in the provided HR documents. Please ask HR."
-FALLBACK_DE = "Dazu finde ich in den bereitgestellten HR-Dokumenten keine Information. Bitte wende dich an HR."
+# The workflow only saves the ticket, so its answer makes no promise about HR.
+# The Discord bot switches to TICKET_HANDED_OFF once the ticket reached the HR channel.
+TICKET_SAVED = (
+    "I couldn't find this in the HR documents, so I won't guess. "
+    "I saved your question as ticket {ticket_id}. Please contact HR directly and mention {ticket_id}."
+)
+TICKET_SAVED_DE = (
+    "Dazu finde ich in den HR-Dokumenten nichts, deshalb rate ich nicht. "
+    "Ich habe deine Frage als Ticket {ticket_id} gespeichert. Bitte wende dich direkt an HR "
+    "und nenne {ticket_id}."
+)
+TICKET_HANDED_OFF = (
+    "I couldn't find this in the HR documents, so I won't guess. "
+    "I created ticket {ticket_id} and passed it to HR. HR will get back to you."
+)
+TICKET_HANDED_OFF_DE = (
+    "Dazu finde ich in den HR-Dokumenten nichts, deshalb rate ich nicht. "
+    "Ich habe das Ticket {ticket_id} erstellt und an HR weitergegeben. HR meldet sich bei dir."
+)
 
 
 def _detect_language(question: str) -> str:
@@ -67,6 +86,8 @@ class HRState(TypedDict, total=False):
     answer: str
     sources: list[str]
     contract_pdf: bytes
+    discord_user_id: str
+    ticket_id: str
 
 
 def _tokens(text: str) -> set[str]:
@@ -309,6 +330,27 @@ def _generate_contract_document(state: HRState) -> dict[str, object]:
     }
 
 
+def _create_hr_ticket(state: HRState) -> dict[str, object]:
+    """Save an unanswered question as an open HR ticket instead of guessing."""
+    TICKETS_FILE.parent.mkdir(parents=True, exist_ok=True)
+    existing = TICKETS_FILE.read_text(encoding="utf-8").splitlines() if TICKETS_FILE.exists() else []
+    ticket_id = f"HR-{len([line for line in existing if line.strip()]) + 1:04d}"
+    language = state.get("language", "en")
+    ticket = {
+        "ticket_id": ticket_id,
+        "created_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+        "status": "open",
+        "question": state.get("question", ""),
+        "language": language,
+        "employee_id": state.get("employee_id", ""),
+        "discord_user_id": state.get("discord_user_id", ""),
+    }
+    with TICKETS_FILE.open("a", encoding="utf-8") as tickets:
+        tickets.write(json.dumps(ticket, ensure_ascii=False) + "\n")
+    template = TICKET_SAVED_DE if language == "de" else TICKET_SAVED
+    return {"answer": template.format(ticket_id=ticket_id), "sources": [], "ticket_id": ticket_id}
+
+
 def build_graph(
     documents_dir: Path = DEFAULT_DOCUMENTS_DIR,
     answerer: Answerer | None = None,
@@ -343,9 +385,6 @@ def build_graph(
 
     def generate(state: HRState) -> dict[str, object]:
         retrieved = state.get("retrieved", [])
-        if not retrieved:
-            fallback = FALLBACK_DE if state.get("language") == "de" else FALLBACK
-            return {"answer": fallback, "sources": []}
         generate_answer = answerer or _model_answer
         answer = generate_answer(state.get("question", ""), retrieved).strip()
         if not answer:
@@ -363,6 +402,7 @@ def build_graph(
     graph.add_node("generate_contract_document", _generate_contract_document)
     graph.add_node("retrieve_hr_documents", retrieve)
     graph.add_node("generate_answer", generate)
+    graph.add_node("create_hr_ticket", _create_hr_ticket)
     graph.add_edge(START, "classify_question")
     graph.add_conditional_edges(
         "classify_question",
@@ -375,6 +415,11 @@ def build_graph(
     )
     graph.add_edge("lookup_personal_employee", END)
     graph.add_edge("generate_contract_document", END)
-    graph.add_edge("retrieve_hr_documents", "generate_answer")
+    graph.add_conditional_edges(
+        "retrieve_hr_documents",
+        lambda state: "found" if state.get("retrieved") else "not_found",
+        {"found": "generate_answer", "not_found": "create_hr_ticket"},
+    )
+    graph.add_edge("create_hr_ticket", END)
     graph.add_edge("generate_answer", END)
     return graph.compile()

@@ -17,6 +17,9 @@ Keep the application simple, understandable, and easy for the team to extend. Do
 - The only personal record lookup currently supported is remaining annual leave for a mapped demo employee.
 - Contract requests use the local fictional employee record and fixed template. Do not ask the LLM to write contract terms or send employee records to the LLM. Send the PDF by DM only. If the DM fails, never post the PDF in a channel.
 - Do not guess when a policy or personal record is missing. Direct the user to HR.
+- When no policy matches a question, the workflow's `create_hr_ticket` node saves an open ticket in `logs/hr_tickets.jsonl` and the answer gives the ticket number. The bot posts the ticket in `DISCORD_HR_TICKET_CHANNEL_ID` (HR-only channel) and replies to the asker privately. Only promise an HR reply when that post succeeded; otherwise tell the asker to contact HR with the ticket number.
+- Every answer the bot sends ends with the AI notice (`with_ai_notice`).
+- Personal and contract requests are logged in `logs/personal_requests.jsonl` for HR spot checks. Log only time, demo employee ID, request type, topic, outcome, and sources. Never log Discord IDs, question text, or answers. Never commit `logs/`.
 
 ## Adding HR policies
 

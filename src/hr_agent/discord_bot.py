@@ -3,7 +3,9 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
+import json
 import re
+from datetime import datetime, timezone
 from io import BytesIO
 from urllib.parse import quote
 
@@ -12,10 +14,36 @@ from discord import app_commands
 from discord.ext import commands
 from dotenv import load_dotenv
 
-from hr_agent.workflow import PROJECT_ROOT, build_graph
+from hr_agent.workflow import (
+    PROJECT_ROOT,
+    TICKET_HANDED_OFF,
+    TICKET_HANDED_OFF_DE,
+    build_graph,
+)
 
 logger = logging.getLogger(__name__)
 REGISTRATION_DENIAL = "This HR demo is available to registered Team9 members only."
+AUDIT_LOG_FILE = PROJECT_ROOT / "logs" / "personal_requests.jsonl"
+AI_NOTICE = "-# 🤖 I'm an AI assistant, not a person. For binding answers, contact HR."
+AI_NOTICE_DE = "-# 🤖 Ich bin ein KI-Assistent, kein Mensch. Verbindliche Auskünfte gibt dir HR."
+
+
+def with_ai_notice(text: str, language: str = "en") -> str:
+    return f"{text}\n{AI_NOTICE_DE if language == 'de' else AI_NOTICE}"
+
+
+def log_personal_request(**fields: object) -> None:
+    """Append one personal request to the HR spot-check log.
+
+    Pass only metadata. Never pass Discord IDs, question text, or answers.
+    """
+    entry = {"time": datetime.now(timezone.utc).isoformat(timespec="seconds"), **fields}
+    try:
+        AUDIT_LOG_FILE.parent.mkdir(parents=True, exist_ok=True)
+        with AUDIT_LOG_FILE.open("a", encoding="utf-8") as log_file:
+            log_file.write(json.dumps(entry, ensure_ascii=False) + "\n")
+    except OSError:
+        logger.exception("Could not write the personal request log")
 
 
 def parse_discord_user_map(value: str) -> dict[str, str]:
@@ -31,7 +59,7 @@ def parse_discord_user_map(value: str) -> dict[str, str]:
 
 
 def graph_input_for_user(question: str, user_id: int, user_map: dict[str, str]) -> dict[str, str]:
-    state = {"question": question}
+    state = {"question": question, "discord_user_id": str(user_id)}
     employee_id = user_map.get(str(user_id))
     if employee_id:
         state["employee_id"] = employee_id
@@ -81,17 +109,27 @@ class AskHRModal(discord.ui.Modal, title="Ask HR"):
             return
 
         intent = result.get("intent", "general")
+        language = result.get("language", "en")
+        if intent in {"personal", "contract"}:
+            log_personal_request(
+                employee_id=state.get("employee_id", ""),
+                request_type=intent,
+                topic=result.get("personal_topic", ""),
+                record_found=bool(result.get("sources") or result.get("contract_pdf")),
+                sources=result.get("sources", []),
+            )
         if intent == "contract":
             pdf = result.get("contract_pdf")
             if not isinstance(pdf, bytes) or not pdf:
                 await interaction.followup.send(
-                    result.get("answer", "Your contract is unavailable."),
+                    with_ai_notice(result.get("answer", "Your contract is unavailable."), language),
                     ephemeral=True,
                 )
                 return
             employee_id = state.get("employee_id", "demo")
             try:
                 await interaction.user.send(
+                    with_ai_notice("Here is your fictional contract.", language),
                     file=discord.File(
                         BytesIO(pdf), filename=f"team9-contract-{employee_id}.pdf"
                     )
@@ -124,7 +162,11 @@ class AskHRModal(discord.ui.Modal, title="Ask HR"):
                     if result.get("language") == "de"
                     else "Your Discord account is not linked to a fictional demo record."
                 )
-            await self._send_privately(interaction, answer)
+            ticket_id = result.get("ticket_id")
+            if ticket_id and await self._post_ticket(interaction, result, state):
+                template = TICKET_HANDED_OFF_DE if language == "de" else TICKET_HANDED_OFF
+                answer = template.format(ticket_id=ticket_id)
+            await self._send_privately(interaction, with_ai_notice(answer, language))
             return
 
         source = sources[0]
@@ -135,8 +177,8 @@ class AskHRModal(discord.ui.Modal, title="Ask HR"):
         if answer.endswith(citation):
             answer = answer[:-len(citation)]
         source_link = policy_source_link(source, language)
-        public_answer = f"{interaction.user.mention} {answer} {source_link}"
-        private_answer = f"{answer} {source_link}"
+        public_answer = with_ai_notice(f"{interaction.user.mention} {answer} {source_link}", language)
+        private_answer = with_ai_notice(f"{answer} {source_link}", language)
 
         channel = interaction.channel
         if channel is None:
@@ -155,6 +197,28 @@ class AskHRModal(discord.ui.Modal, title="Ask HR"):
             return
         await interaction.followup.send("Answer posted in #hr-helpdesk.", ephemeral=True)
 
+    async def _post_ticket(
+        self, interaction: discord.Interaction, result: dict, state: dict[str, str]
+    ) -> bool:
+        """Post the new ticket in the HR-only channel. Return True only if HR received it."""
+        bot = self.bot
+        if not bot.ticket_channel_id:
+            return False
+        employee_id = state.get("employee_id", "unknown")
+        message = (
+            f"🎫 **{result['ticket_id']}** (open) from {interaction.user.mention}, "
+            f"employee {employee_id}:\n> {state.get('question', '')}"
+        )
+        try:
+            channel = bot.get_channel(bot.ticket_channel_id) or await bot.fetch_channel(
+                bot.ticket_channel_id
+            )
+            await channel.send(message, allowed_mentions=discord.AllowedMentions.none())
+        except Exception:
+            logger.exception("Could not post ticket %s to the HR ticket channel", result["ticket_id"])
+            return False
+        return True
+
     async def _send_privately(self, interaction: discord.Interaction, answer: str) -> None:
         try:
             await interaction.user.send(answer)
@@ -166,11 +230,18 @@ class AskHRModal(discord.ui.Modal, title="Ask HR"):
 
 
 class HRBot(commands.Bot):
-    def __init__(self, guild_id: int, channel_id: int, user_map: dict[str, str]) -> None:
+    def __init__(
+        self,
+        guild_id: int,
+        channel_id: int,
+        user_map: dict[str, str],
+        ticket_channel_id: int | None = None,
+    ) -> None:
         super().__init__(command_prefix=commands.when_mentioned, intents=discord.Intents.default())
         self.guild_id = guild_id
         self.channel_id = channel_id
         self.user_map = user_map
+        self.ticket_channel_id = ticket_channel_id
         self.graph = build_graph()
         self.tree.add_command(app_commands.Command(name="ask", description="Ask the HR agent privately", callback=self.ask))
 
@@ -206,4 +277,13 @@ def main() -> None:
     except ValueError as exc:
         raise SystemExit(str(exc)) from exc
 
-    HRBot(int(guild_id), int(channel_id), user_map).run(token)
+    ticket_channel_id = os.getenv("DISCORD_HR_TICKET_CHANNEL_ID", "").strip()
+    if ticket_channel_id and not ticket_channel_id.isdecimal():
+        raise SystemExit("DISCORD_HR_TICKET_CHANNEL_ID must be a channel ID.")
+
+    HRBot(
+        int(guild_id),
+        int(channel_id),
+        user_map,
+        ticket_channel_id=int(ticket_channel_id) if ticket_channel_id else None,
+    ).run(token)

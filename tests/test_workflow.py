@@ -28,14 +28,14 @@ def test_answers_from_retrieved_document_with_source():
     assert result["sources"] == ["leave_policy.md#Wedding leave"]
 
 
-def test_falls_back_when_documents_do_not_cover_question():
+def test_uncovered_question_gets_hr_ticket_instead_of_guess():
     result = build_graph(answerer=fixed_answer).invoke(
         {"question": "What is the policy for payroll corrections?"}
     )
 
     assert result["answer"] == (
-        "I couldn't find this information in the provided HR documents. "
-        "Please ask HR."
+        "I couldn't find this in the HR documents, so I won't guess. "
+        "I saved your question as ticket HR-0001. Please contact HR directly and mention HR-0001."
     )
     assert result["sources"] == []
 
@@ -160,10 +160,40 @@ def test_german_no_match_uses_german_fallback():
         {"question": "Wie funktioniert die Buchung von Dienstreisen?"}
     )
 
+    assert result["ticket_id"] == "HR-0001"
     assert result["answer"] == (
-        "Dazu finde ich in den bereitgestellten HR-Dokumenten keine Information. "
-        "Bitte wende dich an HR."
+        "Dazu finde ich in den HR-Dokumenten nichts, deshalb rate ich nicht. "
+        "Ich habe deine Frage als Ticket HR-0001 gespeichert. Bitte wende dich direkt an HR "
+        "und nenne HR-0001."
     )
+
+
+def test_unknown_question_creates_numbered_hr_ticket_without_calling_model():
+    import json
+
+    from hr_agent import workflow
+
+    def no_model(question, sections):
+        raise AssertionError("model must not be called without a policy match")
+
+    graph = build_graph(answerer=no_model)
+    first = graph.invoke({
+        "question": "What is the policy for payroll corrections?",
+        "employee_id": "001",
+        "discord_user_id": "123",
+    })
+    second = graph.invoke({"question": "Who approves business trips abroad?"})
+
+    assert first["ticket_id"] == "HR-0001"
+    assert second["ticket_id"] == "HR-0002"
+    assert "HR-0001" in first["answer"] and "won't guess" in first["answer"]
+    assert "will get back to you" not in first["answer"]
+    assert first["sources"] == []
+    tickets = [json.loads(line) for line in workflow.TICKETS_FILE.read_text().splitlines()]
+    assert tickets[0]["status"] == "open"
+    assert tickets[0]["question"] == "What is the policy for payroll corrections?"
+    assert tickets[0]["employee_id"] == "001"
+    assert tickets[0]["discord_user_id"] == "123"
 
 
 def test_model_settings_accept_openai_compatible_provider(monkeypatch):
@@ -363,8 +393,9 @@ def test_documented_demo_questions_reach_expected_route(language, question, expe
         assert isinstance(result.get("contract_pdf"), bytes)
         assert result["sources"] == []
     else:
-        assert expected_route == "fallback"
-        assert detail == "no_policy_match"
+        assert expected_route == "ticket"
+        assert detail == "hr_ticket"
         assert result["intent"] == "general"
         assert result["sources"] == []
-        assert "hr" in result["answer"].lower()
+        assert result["ticket_id"].startswith("HR-")
+        assert result["ticket_id"] in result["answer"]
