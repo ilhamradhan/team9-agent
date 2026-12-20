@@ -616,15 +616,47 @@ def test_wrong_pin_or_other_employee_id_is_rejected_without_logging(caplog):
     assert "0000" not in caplog.text and "7350" not in caplog.text
 
 
-def test_verified_user_gets_leave_balance():
+@pytest.fixture
+def temp_employee(tmp_path, monkeypatch):
+    """A temporary demo record with a known balance and PIN, independent of the shared demo file."""
+    import json
+
+    from hr_agent import discord_bot, workflow
+
+    employees_file = tmp_path / "employees.json"
+    employees_file.write_text(
+        json.dumps(
+            {
+                "employees": [
+                    {
+                        "employee_id": "T01",
+                        "pin": "9999",
+                        "name": "Test",
+                        "job_title": "Tester",
+                        "working_hours_per_week": 40,
+                        "annual_leave_days_remaining": 7,
+                        "salary": 1,
+                    }
+                ]
+            }
+        ),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(workflow, "DEMO_EMPLOYEES_FILE", employees_file)
+    monkeypatch.setattr(discord_bot, "DEMO_EMPLOYEES_FILE", employees_file)
+    return {"employee_id": "T01", "pin": "9999", "balance": 7}
+
+
+def test_verified_user_gets_leave_balance(temp_employee):
     import asyncio
     from types import SimpleNamespace
     from unittest.mock import AsyncMock
 
     from hr_agent.discord_bot import AskHRModal, HRBot
 
-    bot = HRBot(1, 2, {"123": "001"})
-    _verify_modal(bot, "001", "4821")
+    bot = HRBot(1, 2, {"123": temp_employee["employee_id"]})
+    _verify_modal(bot, temp_employee["employee_id"], temp_employee["pin"])
+    assert bot.is_verified(123)
     modal = AskHRModal(bot)
     modal.question._value = "How many vacation days do I have left?"
     user = SimpleNamespace(id=123, mention="<@123>", send=AsyncMock())
@@ -636,5 +668,6 @@ def test_verified_user_gets_leave_balance():
 
     asyncio.run(modal.on_submit(interaction))
 
-    assert "12 days" in user.send.await_args.args[0]
-    assert "4821" not in user.send.await_args.args[0]
+    sent = user.send.await_args.args[0]
+    assert f"{temp_employee['balance']} days" in sent
+    assert temp_employee["pin"] not in sent
