@@ -154,6 +154,8 @@ def test_ask_modal_sends_contract_pdf_by_dm_without_channel_post():
     from hr_agent.discord_bot import AskHRModal, HRBot
 
     bot = HRBot(1, 2, {"123": "001"})
+
+    bot.mark_verified(123)
     modal = AskHRModal(bot)
     modal.question._value = "Please send me my employment contract."
     user = SimpleNamespace(id=123, mention="<@123>", send=AsyncMock())
@@ -257,6 +259,7 @@ def test_contract_dm_failure_never_posts_pdf_in_channel(monkeypatch):
 
     monkeypatch.setattr(discord_bot.discord, "Forbidden", FakeForbidden)
     bot = discord_bot.HRBot(1, 2, {"123": "001"})
+    bot.mark_verified(123)
     modal = discord_bot.AskHRModal(bot)
     modal.question._value = "Please send me my employment contract."
     user = SimpleNamespace(id=123, mention="<@123>", send=AsyncMock(side_effect=FakeForbidden()))
@@ -332,6 +335,8 @@ def test_personal_answer_stays_private_without_channel_notice():
     from hr_agent.discord_bot import AskHRModal, HRBot
 
     bot = HRBot(1, 2, {"123": "001"})
+
+    bot.mark_verified(123)
     bot.graph = SimpleNamespace(
         invoke=Mock(
             return_value={
@@ -442,6 +447,8 @@ def test_personal_request_is_logged_for_spot_checks():
     from hr_agent.discord_bot import AskHRModal, HRBot
 
     bot = HRBot(1, 2, {"123": "001"})
+
+    bot.mark_verified(123)
     modal = AskHRModal(bot)
     modal.question._value = "How many vacation days do I have left?"
     user = SimpleNamespace(id=123, mention="<@123>", send=AsyncMock())
@@ -493,3 +500,141 @@ def test_ticket_reply_makes_no_hr_promise_without_successful_handoff(ticket_chan
     assert "will get back to you" not in reply
     assert "contact HR directly" in reply
     channel.send.assert_not_awaited()
+
+
+def _verify_modal(bot, employee_id, pin):
+    import asyncio
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    from hr_agent.discord_bot import VerifyModal
+
+    modal = VerifyModal(bot)
+    modal.employee_id._value = employee_id
+    modal.pin._value = pin
+    interaction = SimpleNamespace(
+        guild_id=1, channel_id=2, user=SimpleNamespace(id=123),
+        response=SimpleNamespace(send_message=AsyncMock()),
+    )
+    asyncio.run(modal.on_submit(interaction))
+    return interaction.response.send_message.await_args
+
+
+def test_unverified_leave_balance_request_asks_for_verify_without_lookup():
+    import asyncio
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock, Mock
+
+    from hr_agent import discord_bot
+    from hr_agent.discord_bot import AskHRModal, HRBot
+
+    for question, expected in [
+        ("How many vacation days do I have left?", discord_bot.VERIFY_FIRST),
+        ("Bitte sende mir meinen Arbeitsvertrag als PDF.", discord_bot.VERIFY_FIRST_DE),
+    ]:
+        bot = HRBot(1, 2, {"123": "001"})
+        bot.graph = SimpleNamespace(invoke=Mock(side_effect=AssertionError("lookup ran")))
+        modal = AskHRModal(bot)
+        modal.question._value = question
+        user = SimpleNamespace(id=123, mention="<@123>", send=AsyncMock())
+        channel = SimpleNamespace(send=AsyncMock())
+        interaction = SimpleNamespace(
+            guild_id=1, channel_id=2, user=user, channel=channel,
+            response=SimpleNamespace(send_message=AsyncMock(), defer=AsyncMock()),
+            followup=SimpleNamespace(send=AsyncMock()),
+        )
+
+        asyncio.run(modal.on_submit(interaction))
+
+        interaction.response.send_message.assert_awaited_once_with(expected, ephemeral=True)
+        bot.graph.invoke.assert_not_called()
+        user.send.assert_not_awaited()
+        channel.send.assert_not_awaited()
+
+
+def test_general_question_needs_no_verification():
+    from hr_agent.discord_bot import needs_verification
+
+    assert not needs_verification("What is Team9's wedding leave rule?")
+    assert not needs_verification("Can I see my payslip?")
+    assert needs_verification("Wie viele Urlaubstage habe ich noch?")
+
+
+def test_verify_command_opens_private_form_in_helpdesk_only():
+    import asyncio
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    from hr_agent.discord_bot import HRBot, VerifyModal
+
+    bot = HRBot(1, 2, {"123": "001"})
+    assert bot.tree.get_command("verify").parameters == []
+
+    interaction = SimpleNamespace(
+        guild_id=1, channel_id=2, user=SimpleNamespace(id=123),
+        response=SimpleNamespace(send_message=AsyncMock(), send_modal=AsyncMock()),
+    )
+    asyncio.run(bot.verify(interaction))
+    assert isinstance(interaction.response.send_modal.await_args.args[0], VerifyModal)
+
+    elsewhere = SimpleNamespace(
+        guild_id=1, channel_id=99, user=SimpleNamespace(id=123),
+        response=SimpleNamespace(send_message=AsyncMock(), send_modal=AsyncMock()),
+    )
+    asyncio.run(bot.verify(elsewhere))
+    elsewhere.response.send_modal.assert_not_awaited()
+
+
+def test_correct_id_and_pin_verify_for_15_minutes():
+    from hr_agent.discord_bot import HRBot, VERIFY_OK
+
+    now = [1000.0]
+    bot = HRBot(1, 2, {"123": "001"})
+    bot.clock = lambda: now[0]
+
+    reply = _verify_modal(bot, " 001 ", "4821")
+
+    assert reply.args[0] == VERIFY_OK and reply.kwargs["ephemeral"] is True
+    assert bot.is_verified(123)
+    now[0] += 15 * 60 - 1
+    assert bot.is_verified(123)
+    now[0] += 2
+    assert not bot.is_verified(123)
+
+
+def test_wrong_pin_or_other_employee_id_is_rejected_without_logging(caplog):
+    from hr_agent import discord_bot
+    from hr_agent.discord_bot import HRBot, VERIFY_FAILED
+
+    bot = HRBot(1, 2, {"123": "001"})
+
+    assert _verify_modal(bot, "001", "0000").args[0] == VERIFY_FAILED
+    # Another employee's correct ID and PIN must not work for this Discord account.
+    assert _verify_modal(bot, "002", "7350").args[0] == VERIFY_FAILED
+    assert not bot.is_verified(123)
+    assert not discord_bot.AUDIT_LOG_FILE.exists()
+    assert "0000" not in caplog.text and "7350" not in caplog.text
+
+
+def test_verified_user_gets_leave_balance():
+    import asyncio
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    from hr_agent.discord_bot import AskHRModal, HRBot
+
+    bot = HRBot(1, 2, {"123": "001"})
+    _verify_modal(bot, "001", "4821")
+    modal = AskHRModal(bot)
+    modal.question._value = "How many vacation days do I have left?"
+    user = SimpleNamespace(id=123, mention="<@123>", send=AsyncMock())
+    interaction = SimpleNamespace(
+        guild_id=1, channel_id=2, user=user, channel=SimpleNamespace(send=AsyncMock()),
+        response=SimpleNamespace(send_message=AsyncMock(), defer=AsyncMock()),
+        followup=SimpleNamespace(send=AsyncMock()),
+    )
+
+    asyncio.run(modal.on_submit(interaction))
+
+    assert "12 days" in user.send.await_args.args[0]
+    assert "4821" not in user.send.await_args.args[0]

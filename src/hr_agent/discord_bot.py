@@ -1,10 +1,12 @@
 from __future__ import annotations
 
 import asyncio
+import hmac
 import logging
 import os
 import json
 import re
+import time
 from datetime import datetime, timezone
 from io import BytesIO
 from urllib.parse import quote
@@ -15,15 +17,41 @@ from discord.ext import commands
 from dotenv import load_dotenv
 
 from hr_agent.workflow import (
+    DEMO_EMPLOYEES_FILE,
     PROJECT_ROOT,
     TICKET_HANDED_OFF,
     TICKET_HANDED_OFF_DE,
+    _classify_question,
     build_graph,
 )
 
 logger = logging.getLogger(__name__)
 REGISTRATION_DENIAL = "This HR demo is available to registered Team9 members only."
 AUDIT_LOG_FILE = PROJECT_ROOT / "logs" / "personal_requests.jsonl"
+VERIFIED_SECONDS = 15 * 60
+VERIFY_FIRST = "Please verify first with /verify, then ask your question again."
+VERIFY_FIRST_DE = "Bitte bestätige dich zuerst mit /verify und stelle deine Frage danach noch einmal."
+VERIFY_OK = (
+    "Verified for 15 minutes. You can now ask about your leave balance or contract with /ask."
+)
+VERIFY_FAILED = (
+    "Employee ID and PIN don't match the demo record linked to your Discord account. "
+    "Please try again."
+)
+
+
+def needs_verification(question: str) -> bool:
+    """Leave balance and contract requests show personal data, so they need /verify first."""
+    route = _classify_question({"question": question})
+    return route["intent"] == "contract" or route.get("personal_topic") == "leave_balance"
+
+
+def pin_matches(employee_id: str, pin: str) -> bool:
+    """Compare a demo PIN with the record. Never log the PIN or send it to the LLM."""
+    data = json.loads(DEMO_EMPLOYEES_FILE.read_text(encoding="utf-8"))
+    record = next((r for r in data["employees"] if r["employee_id"] == employee_id), None)
+    expected = str(record.get("pin", "")) if record else ""
+    return bool(expected) and hmac.compare_digest(pin.strip().encode(), expected.encode())
 AI_NOTICE = "-# 🤖 I'm an AI assistant, not a person. For binding answers, contact HR."
 AI_NOTICE_DE = "-# 🤖 Ich bin ein KI-Assistent, kein Mensch. Verbindliche Auskünfte gibt dir HR."
 
@@ -94,8 +122,16 @@ class AskHRModal(discord.ui.Modal, title="Ask HR"):
             await interaction.response.send_message(REGISTRATION_DENIAL, ephemeral=True)
             return
 
-        await interaction.response.defer(ephemeral=True)
         question = str(self.question.value).strip()
+        if needs_verification(question) and not self.bot.is_verified(interaction.user.id):
+            route = _classify_question({"question": question})
+            await interaction.response.send_message(
+                VERIFY_FIRST_DE if route["language"] == "de" else VERIFY_FIRST,
+                ephemeral=True,
+            )
+            return
+
+        await interaction.response.defer(ephemeral=True)
         state = graph_input_for_user(question, interaction.user.id, self.bot.user_map)
 
         try:
@@ -229,6 +265,29 @@ class AskHRModal(discord.ui.Modal, title="Ask HR"):
         await interaction.followup.send("Check your DMs.", ephemeral=True)
 
 
+class VerifyModal(discord.ui.Modal, title="Verify your identity"):
+    employee_id = discord.ui.TextInput(
+        label="Employee ID", placeholder="e.g. 001", max_length=10, required=True
+    )
+    pin = discord.ui.TextInput(label="Demo PIN", max_length=8, required=True)
+
+    def __init__(self, bot: HRBot) -> None:
+        super().__init__(timeout=300)
+        self.bot = bot
+
+    async def on_submit(self, interaction: discord.Interaction) -> None:
+        mapped_id = self.bot.user_map.get(str(interaction.user.id))
+        if not mapped_id:
+            await interaction.response.send_message(REGISTRATION_DENIAL, ephemeral=True)
+            return
+        typed_id = str(self.employee_id.value).strip()
+        if typed_id == mapped_id and pin_matches(mapped_id, str(self.pin.value)):
+            self.bot.mark_verified(interaction.user.id)
+            await interaction.response.send_message(VERIFY_OK, ephemeral=True)
+            return
+        await interaction.response.send_message(VERIFY_FAILED, ephemeral=True)
+
+
 class HRBot(commands.Bot):
     def __init__(
         self,
@@ -243,7 +302,23 @@ class HRBot(commands.Bot):
         self.user_map = user_map
         self.ticket_channel_id = ticket_channel_id
         self.graph = build_graph()
+        # Discord user ID -> monotonic time until which the /verify check counts. Memory only.
+        self.verified_until: dict[int, float] = {}
+        self.clock = time.monotonic
         self.tree.add_command(app_commands.Command(name="ask", description="Ask the HR agent privately", callback=self.ask))
+        self.tree.add_command(
+            app_commands.Command(
+                name="verify",
+                description="Confirm your employee ID and demo PIN before personal answers",
+                callback=self.verify,
+            )
+        )
+
+    def is_verified(self, user_id: int) -> bool:
+        return self.verified_until.get(user_id, 0) > self.clock()
+
+    def mark_verified(self, user_id: int) -> None:
+        self.verified_until[user_id] = self.clock() + VERIFIED_SECONDS
 
     async def setup_hook(self) -> None:
         guild = discord.Object(id=self.guild_id)
@@ -260,6 +335,17 @@ class HRBot(commands.Bot):
             await interaction.response.send_message(REGISTRATION_DENIAL, ephemeral=True)
             return
         await interaction.response.send_modal(AskHRModal(self))
+
+    async def verify(self, interaction: discord.Interaction) -> None:
+        if interaction.guild_id != self.guild_id or interaction.channel_id != self.channel_id:
+            await interaction.response.send_message(
+                "Use /verify in the #hr-helpdesk channel.", ephemeral=True
+            )
+            return
+        if str(interaction.user.id) not in self.user_map:
+            await interaction.response.send_message(REGISTRATION_DENIAL, ephemeral=True)
+            return
+        await interaction.response.send_modal(VerifyModal(self))
 
 
 def main() -> None:

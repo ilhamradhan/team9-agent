@@ -10,7 +10,7 @@ Team9's 10 employees need one place to ask HR questions and get consistent answe
 
 - Answer general questions about annual leave, wedding leave, remote work, equipment, working hours, overtime, and notice periods. It mentions the asker and links to the policy section used.
 - Handle questions in English or German.
-- Privately look up the remaining annual leave for one of four mapped demo employees.
+- Privately look up the remaining annual leave for one of four mapped demo employees. Before leave-balance or contract answers, the user confirms employee ID and demo PIN with `/verify`.
 - Create a one-page fictional contract from a fixed template and send it by DM. The PDF uses the demo employee's name, job title, hours, and salary, plus the generation date and time. The model does not write the contract.
 - Create an HR ticket (`HR-0001`, `HR-0002`, ...) when no policy covers a question, instead of guessing. The ticket is saved in `logs/hr_tickets.jsonl` and posted in an HR-only channel. The asker gets the ticket number privately.
 - End every answer with a short notice that the bot is an AI assistant and HR gives binding answers.
@@ -25,7 +25,9 @@ See the [demo question guide](docs/demo-questions.md) for tested English and Ger
 1. An employee types `/ask` in `#hr-helpdesk`.
 2. The bot opens a private form for the question.
 3. For general questions, it looks up a rule, posts the cited answer and source link in `#hr-helpdesk`, and mentions the asker. The question text stays private.
-4. For personal questions, it checks the fictional employee record and replies privately. Contract requests create a PDF from the local template and send it by DM only. If the DM fails, the bot reports that privately without posting the file.
+4. Leave-balance and contract requests need a fresh identity check first. If the asker has not run `/verify` in the last 15 minutes, the bot replies privately: "Please verify first with /verify, then ask your question again." It does not store the question.
+   `/verify` in `#hr-helpdesk` opens a private form for employee ID and demo PIN. The bot compares both with the demo record mapped to that Discord account. If they match, the check counts for 15 minutes. There is no lockout and no log of failed attempts. The PIN is never logged or sent to the LLM.
+   For personal questions, it checks the fictional employee record and replies privately. Contract requests create a PDF from the local template and send it by DM only. If the DM fails, the bot reports that privately without posting the file.
 5. If it cannot find an answer in the rules, it does not guess. It creates an open HR ticket and posts it in the HR-only ticket channel. Only when that post succeeds does the asker hear "HR will get back to you". Otherwise the asker is told to contact HR with the ticket number.
 6. Personal and contract requests are logged for HR spot checks, without names, Discord IDs, or message text.
 
@@ -160,5 +162,6 @@ If you started it in the background, find its PID with `pgrep -af team9-hr-bot`,
 - `data/demo/demo_employees.json` contains four demo records for the fictional 10-person company. The records use team-provided names and fictional salaries and leave balances.
 - `templates/employment_contract.md` is filled from the mapped demo record and rendered to a one-page PDF in memory. The PDF is fictional, not legally valid, and sent by DM only.
 - Matched policy questions and retrieved policy text are sent to the configured model provider. Personal-record lookups stay local to the app.
-- The CLI employee number and Discord user mapping only select a demo record, neither verifies employment.
+- The CLI employee number and Discord user mapping only select a demo record, neither verifies employment. The `/verify` PINs in `data/demo/demo_employees.json` are fictional and stored in plain text for the demo; a real system would use a proper sign-in.
+- Verification lasts 15 minutes and is kept in memory only, so restarting the bot clears it.
 - HR tickets are a local JSON-lines file plus an optional Discord post, not a real ticket system. The prototype has no production authentication. Do not use confidential HR data.

@@ -15,6 +15,8 @@ Keep the application simple, understandable, and easy for the team to extend. Do
 - Supported general answers may be posted in `#hr-helpdesk`, mention the asker, and link to the policy. Keep the question text private and suppress link embeds.
 - Personal answers, unsupported questions, and no-source fallbacks stay private. Never post personal HR information or a public notice about a personal request.
 - The only personal record lookup currently supported is remaining annual leave for a mapped demo employee.
+- Leave-balance and contract requests require `/verify` within the last 15 minutes. Unverified users get a private "verify first, then ask again" reply; do not store their question or run the lookup.
+- `/verify` opens a private form for employee ID and demo PIN, checked against the record mapped to the Discord account. No lockout, no failed-attempt log. Never log the PIN or send it to the LLM.
 - Contract requests use the local fictional employee record and fixed template. Do not ask the LLM to write contract terms or send employee records to the LLM. Send the PDF by DM only. If the DM fails, never post the PDF in a channel.
 - Do not guess when a policy or personal record is missing. Direct the user to HR.
 - When no policy matches a question, the workflow's `create_hr_ticket` node saves an open ticket in `logs/hr_tickets.jsonl` and the answer gives the ticket number. The bot posts the ticket in `DISCORD_HR_TICKET_CHANNEL_ID` (HR-only channel) and replies to the asker privately. Only promise an HR reply when that post succeeded; otherwise tell the asker to contact HR with the ticket number.
