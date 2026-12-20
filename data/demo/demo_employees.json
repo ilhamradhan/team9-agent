@@ -1,8 +1,9 @@
 {
-  "notice": "Fictional test records with team-provided names, fictional salaries, and randomized leave balances. Never use this file for real employee data.",
+  "notice": "Fictional test records with team-provided names, fictional salaries, and randomized leave balances. The PINs are fictional demo PINs for /verify. Never use this file for real employee data.",
   "employees": [
     {
       "employee_id": "001",
+      "pin": "4821",
       "name": "Ilham",
       "job_title": "Junior Quest Designer",
       "working_hours_per_week": 40,
@@ -11,6 +12,7 @@
     },
     {
       "employee_id": "002",
+      "pin": "7350",
       "name": "Jannick",
       "job_title": "Intern VFX Artist",
       "working_hours_per_week": 40,
@@ -19,6 +21,7 @@
     },
     {
       "employee_id": "003",
+      "pin": "1964",
       "name": "My",
       "job_title": "Senior 3D Environmental Artist",
       "working_hours_per_week": 40,
@@ -27,6 +30,7 @@
     },
     {
       "employee_id": "004",
+      "pin": "2580",
       "name": "Tshering",
       "job_title": "Chief People Officer",
       "working_hours_per_week": 40,

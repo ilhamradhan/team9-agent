@@ -29,6 +29,18 @@ This is required case 2 from the brief: the agent must not guess, and the questi
 
 German works the same way: `Wie funktioniert die Buchung von Dienstreisen?` gets the reply in German with the ticket number.
 
+## Case: identity check before personal data (/verify)
+
+This is required case 3 from the brief: personal data only after an ID check.
+
+1. In `#hr-helpdesk`, use `/ask`: `How many vacation days do I have left?` (German: `Wie viele Urlaubstage habe ich noch?`).
+2. Without a recent check, the bot replies privately: "Please verify first with /verify, then ask your question again." The question is not stored and no record is looked up.
+3. Type `/verify`. A private form asks for **Employee ID** and **Demo PIN**. The demo PINs are in `data/demo/demo_employees.json` (001: 4821, 002: 7350, 003: 1964, 004: 2580). The ID must be the one mapped to your Discord account.
+4. On a match, the bot replies "Verified for 15 minutes." A wrong PIN or another employee's ID is rejected privately, with no lockout and nothing logged.
+5. Ask the leave-balance or contract question again with `/ask`. Now the bot answers privately.
+
+General policy questions, such as wedding leave, need no `/verify`.
+
 ## AI notice and request log
 
 - Every answer the bot sends ends with a small line saying it is an AI assistant and that HR gives binding answers.
