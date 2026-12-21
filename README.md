@@ -16,7 +16,9 @@ Team9's 10 employees need one place to ask HR questions and get consistent answe
 - End every answer with a short notice that the bot is an AI assistant and HR gives binding answers.
 - Log every personal or contract request in `logs/personal_requests.jsonl` (type, topic, demo employee ID, time; no message text or Discord IDs) so HR can spot-check them.
 
-Payslips and personal work-hour or notice-period records are not included.
+- Hand payslip questions to Payroll. With a hand-off channel set, the bot leaves the request for Payroll under a reference such as `PAY-0001` and tells the asker privately.
+
+Payslips and personal work-hour or notice-period records are not included. No Payroll agent is connected yet; the hand-off only leaves the request in a private channel.
 
 See the [demo question guide](docs/demo-questions.md) for tested English and German prompts. The test suite checks that each one reaches its expected policy or workflow.
 
@@ -29,7 +31,8 @@ See the [demo question guide](docs/demo-questions.md) for tested English and Ger
    `/verify` in `#hr-helpdesk` opens a private form for employee ID and demo PIN. The bot compares both with the demo record mapped to that Discord account. If they match, the check counts for 15 minutes. There is no lockout and no log of failed attempts. The PIN is never logged or sent to the LLM.
    For personal questions, it checks the fictional employee record and replies privately. Contract requests create a PDF from the local template and send it by DM only. If the DM fails, the bot reports that privately without posting the file.
 5. If it cannot find an answer in the rules, it does not guess. It creates an open HR ticket and posts it in the HR-only ticket channel. Only when that post succeeds does the asker hear "HR will get back to you". Otherwise the asker is told to contact HR with the ticket number.
-6. Personal and contract requests are logged for HR spot checks, without names, Discord IDs, or message text.
+6. Payslip questions belong to Payroll. If the hand-off channel is set and the post works, the bot leaves the request there with a `PAY-` reference and tells the asker privately. Otherwise it replies "please contact HR" as before.
+7. Personal and contract requests are logged for HR spot checks, without names, Discord IDs, or message text.
 
 ### Local logs: what they hold, who reads them, how long they are kept
 
@@ -38,6 +41,7 @@ Both files are in `logs/` on the machine that runs the bot. Git ignores the fold
 | File | Contents | Purpose |
 | --- | --- | --- |
 | `logs/personal_requests.jsonl` | Time, demo employee ID, request type (`personal` or `contract`), topic, whether a record was found, and the policy or record source. No Discord IDs, question text, or answers. | HR spot checks: which personal lookups ran, and when |
+| `logs/agent_handoffs.jsonl` | Reference, time, target (`Payroll`), and topic (`payslip`). No employee ID, Discord ID, or question text. | Numbers the hand-offs and shows which ones were left |
 | `logs/hr_tickets.jsonl` | Ticket number, time, status, the question text, language, demo employee ID, and Discord ID. | HR needs the question and the asker to answer the ticket |
 
 - Only the person who hosts the bot can read these local files. HR sees new tickets through the private ticket channel, not through the files. Do not share the files in the Discord server or commit them.
@@ -129,6 +133,14 @@ DISCORD_HR_TICKET_CHANNEL_ID=your-hr-tickets-channel-id
 ```
 
 If the channel is not set or the post fails, the ticket is only saved in `logs/hr_tickets.jsonl`. The bot then does not promise an HR reply. It tells the asker to contact HR directly and give the ticket number.
+
+8. Optional: create a private channel such as `#agent-handoff` for requests that belong to another group's agent. Give the bot `View Channels` and `Send Messages` there and set its ID. For this demo only payslip questions are handed to Payroll. The post holds only the reference, target, and topic, for example `📨 Hand-off PAY-0001 · target: Payroll · topic: payslip`.
+
+```dotenv
+DISCORD_HR_HANDOFF_CHANNEL_ID=your-agent-handoff-channel-id
+```
+
+Both channel IDs are optional. The three required cases (policy answer with source, HR ticket, and leave balance after `/verify`) work without them. Without the hand-off channel, or if the post fails, a payslip question gets the usual private "please contact HR" reply and nothing is said about Payroll.
 
 ## Test on the CLI
 

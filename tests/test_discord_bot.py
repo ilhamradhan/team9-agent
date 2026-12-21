@@ -671,3 +671,98 @@ def test_verified_user_gets_leave_balance(temp_employee):
     sent = user.send.await_args.args[0]
     assert f"{temp_employee['balance']} days" in sent
     assert temp_employee["pin"] not in sent
+
+
+def _payslip_interaction(question="Can I see my payslip?"):
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    user = SimpleNamespace(id=123, mention="<@123>", send=AsyncMock())
+    return SimpleNamespace(
+        guild_id=1, channel_id=2, user=user, channel=SimpleNamespace(send=AsyncMock()),
+        response=SimpleNamespace(send_message=AsyncMock(), defer=AsyncMock()),
+        followup=SimpleNamespace(send=AsyncMock()),
+    )
+
+
+def _ask(bot, interaction, question):
+    import asyncio
+
+    from hr_agent.discord_bot import AskHRModal
+
+    modal = AskHRModal(bot)
+    modal.question._value = question
+    asyncio.run(modal.on_submit(interaction))
+
+
+def test_payslip_question_is_handed_off_to_payroll_without_personal_data():
+    import json
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock, Mock
+
+    from hr_agent import discord_bot
+    from hr_agent.discord_bot import HRBot
+
+    bot = HRBot(1, 2, {"123": "001"}, handoff_channel_id=88)
+    handoff_channel = SimpleNamespace(send=AsyncMock())
+    bot.get_channel = Mock(return_value=handoff_channel)
+    interaction = _payslip_interaction()
+
+    _ask(bot, interaction, "Can I see my payslip?")
+
+    bot.get_channel.assert_called_once_with(88)
+    post = handoff_channel.send.await_args.args[0]
+    assert post == "📨 Hand-off **PAY-0001** · target: Payroll · topic: payslip"
+    assert "employee" not in post and "<@123>" not in post and "see my" not in post
+    reply = interaction.user.send.await_args.args[0]
+    assert "left your request for Payroll under reference PAY-0001" in reply
+    assert "No Payroll agent is connected" in reply
+    assert "I'm an AI assistant" in reply
+    interaction.channel.send.assert_not_awaited()
+    entry = json.loads(discord_bot.HANDOFF_LOG_FILE.read_text().splitlines()[0])
+    assert entry.keys() == {"reference", "time", "target", "topic"}
+    assert (entry["reference"], entry["target"], entry["topic"]) == ("PAY-0001", "Payroll", "payslip")
+
+
+def test_german_payslip_handoff_reply_and_numbering():
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock, Mock
+
+    from hr_agent.discord_bot import HRBot
+
+    bot = HRBot(1, 2, {"123": "001"}, handoff_channel_id=88)
+    bot.get_channel = Mock(return_value=SimpleNamespace(send=AsyncMock()))
+    _ask(bot, _payslip_interaction(), "Can I see my payslip?")
+    interaction = _payslip_interaction()
+
+    _ask(bot, interaction, "Kann ich meine Gehaltsabrechnung sehen?")
+
+    reply = interaction.user.send.await_args.args[0]
+    assert "unter der Referenz PAY-0002 für Payroll hinterlegt" in reply
+    assert "Ich bin ein KI-Assistent" in reply
+
+
+@pytest.mark.parametrize("handoff_channel_id, send_error", [(None, None), (88, RuntimeError("down"))])
+def test_payslip_without_working_handoff_channel_points_to_hr(handoff_channel_id, send_error):
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock, Mock
+
+    from hr_agent import discord_bot
+    from hr_agent.discord_bot import HRBot
+
+    bot = HRBot(1, 2, {"123": "001"}, handoff_channel_id=handoff_channel_id)
+    bot.get_channel = Mock(return_value=SimpleNamespace(send=AsyncMock(side_effect=send_error)))
+    interaction = _payslip_interaction()
+
+    _ask(bot, interaction, "Can I see my payslip?")
+
+    reply = interaction.user.send.await_args.args[0]
+    assert "Please contact HR" in reply
+    assert "Payroll" not in reply and "PAY-" not in reply
+    assert not discord_bot.HANDOFF_LOG_FILE.exists()
+
+
+def test_payslip_handoff_needs_no_verify():
+    from hr_agent.discord_bot import needs_verification
+
+    assert not needs_verification("Can I see my payslip?")

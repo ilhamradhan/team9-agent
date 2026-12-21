@@ -8,3 +8,4 @@ def _keep_logs_out_of_repo(tmp_path, monkeypatch):
 
     monkeypatch.setattr(workflow, "TICKETS_FILE", tmp_path / "hr_tickets.jsonl")
     monkeypatch.setattr(discord_bot, "AUDIT_LOG_FILE", tmp_path / "personal_requests.jsonl")
+    monkeypatch.setattr(discord_bot, "HANDOFF_LOG_FILE", tmp_path / "agent_handoffs.jsonl")

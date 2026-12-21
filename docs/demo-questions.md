@@ -13,7 +13,7 @@ Use these tested prompts during the demo. They are grouped by the workflow or po
 | Notice period | What is the notice period at Team9? | Wie lang ist die Kündigungsfrist bei Team9? | `policy:employment_policy.md#Notice period` |
 | Personal leave balance | How many vacation days do I have left? | Wie viele Urlaubstage habe ich noch? | `personal:leave_balance` |
 | Contract PDF | Please send me my employment contract. | Bitte sende mir meinen Arbeitsvertrag als PDF. | `contract:private_pdf` |
-| Payslip request | Can I see my payslip? | Kann ich meine Gehaltsabrechnung sehen? | `personal:payslip` |
+| Payslip request (Payroll hand-off) | Can I see my payslip? | Kann ich meine Gehaltsabrechnung sehen? | `personal:payslip` |
 | Unsupported question (HR ticket) | What is the policy for payroll corrections? | Wie funktioniert die Buchung von Dienstreisen? | `ticket:hr_ticket` |
 
 ## Case: question the documents don't cover (HR ticket)
@@ -40,6 +40,15 @@ This is required case 3 from the brief: personal data only after an ID check.
 5. Ask the leave-balance or contract question again with `/ask`. Now the bot answers privately.
 
 General policy questions, such as wedding leave, need no `/verify`.
+
+## Case: payslip question handed off to Payroll
+
+Payslips belong to Payroll, not HR. For this demo, payslips are the only topic handed to another group's agent.
+
+1. In `#hr-helpdesk`, use `/ask`: `Can I see my payslip?` (German: `Kann ich meine Gehaltsabrechnung sehen?`). No `/verify` is needed because no personal data is shown.
+2. If `DISCORD_HR_HANDOFF_CHANNEL_ID` is set, the bot posts in that private channel: `📨 Hand-off PAY-0001 · target: Payroll · topic: payslip`. The post has no employee ID and no question text.
+3. The asker gets a private reply with the AI notice: "Payslips are handled by Payroll, so I left your request for Payroll under reference PAY-0001. No Payroll agent is connected in this demo yet."
+4. Without the channel, or if the post fails, the asker gets the usual private "Payslip details are not part of this demo. Please contact HR." and nothing is said about Payroll.
 
 ## AI notice and request log
 
