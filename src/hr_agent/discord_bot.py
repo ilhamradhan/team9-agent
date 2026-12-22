@@ -29,6 +29,16 @@ logger = logging.getLogger(__name__)
 REGISTRATION_DENIAL = "This HR demo is available to registered Team9 members only."
 AUDIT_LOG_FILE = PROJECT_ROOT / "logs" / "personal_requests.jsonl"
 VERIFIED_SECONDS = 15 * 60
+# Topics owned by another group's agent. For the demo only payslips go to Payroll.
+HANDOFF_TARGETS = {"payslip": "Payroll"}
+HANDOFF_REPLY = (
+    "Payslips are handled by Payroll, so I left your request for Payroll "
+    "under reference {reference}. No Payroll agent is connected in this demo yet."
+)
+HANDOFF_REPLY_DE = (
+    "Gehaltsabrechnungen bearbeitet Payroll. Ich habe deine Anfrage unter der Referenz "
+    "{reference} für Payroll hinterlegt. Ein Payroll-Agent ist in dieser Demo noch nicht angebunden."
+)
 VERIFY_FIRST = "Please verify first with /verify, then ask your question again."
 VERIFY_FIRST_DE = "Bitte bestätige dich zuerst mit /verify und stelle deine Frage danach noch einmal."
 VERIFY_OK = (
@@ -198,6 +208,12 @@ class AskHRModal(discord.ui.Modal, title="Ask HR"):
                     if result.get("language") == "de"
                     else "Your Discord account is not linked to a fictional demo record."
                 )
+            topic = result.get("personal_topic", "")
+            if intent == "personal" and topic in HANDOFF_TARGETS:
+                reference = await self._hand_off(topic, interaction.id)
+                if reference:
+                    template = HANDOFF_REPLY_DE if language == "de" else HANDOFF_REPLY
+                    answer = template.format(reference=reference)
             ticket_id = result.get("ticket_id")
             if ticket_id and await self._post_ticket(interaction, result, state):
                 template = TICKET_HANDED_OFF_DE if language == "de" else TICKET_HANDED_OFF
@@ -237,21 +253,39 @@ class AskHRModal(discord.ui.Modal, title="Ask HR"):
         self, interaction: discord.Interaction, result: dict, state: dict[str, str]
     ) -> bool:
         """Post the new ticket in the HR-only channel. Return True only if HR received it."""
-        bot = self.bot
-        if not bot.ticket_channel_id:
-            return False
         employee_id = state.get("employee_id", "unknown")
         message = (
             f"🎫 **{result['ticket_id']}** (open) from {interaction.user.mention}, "
             f"employee {employee_id}:\n> {state.get('question', '')}"
         )
+        return await self._post_to_channel(
+            self.bot.ticket_channel_id, message, f"ticket {result['ticket_id']}"
+        )
+
+    async def _hand_off(self, topic: str, interaction_id: int) -> str | None:
+        """Leave a request for another group's agent. Return the reference only if the post worked.
+
+        The reference is the Discord interaction ID, so it is unique without a counter or log.
+        """
+        target = HANDOFF_TARGETS[topic]
+        reference = f"PAY-{interaction_id}"
+        message = f"📨 Hand-off **{reference}** · target: {target} · topic: {topic}"
+        if not await self._post_to_channel(
+            self.bot.handoff_channel_id, message, f"hand-off {reference}"
+        ):
+            return None
+        return reference
+
+    async def _post_to_channel(self, channel_id: int | None, message: str, label: str) -> bool:
+        """Post to a private bot channel. Return True only if the post succeeded."""
+        if not channel_id:
+            return False
+        bot = self.bot
         try:
-            channel = bot.get_channel(bot.ticket_channel_id) or await bot.fetch_channel(
-                bot.ticket_channel_id
-            )
+            channel = bot.get_channel(channel_id) or await bot.fetch_channel(channel_id)
             await channel.send(message, allowed_mentions=discord.AllowedMentions.none())
         except Exception:
-            logger.exception("Could not post ticket %s to the HR ticket channel", result["ticket_id"])
+            logger.exception("Could not post %s to channel %s", label, channel_id)
             return False
         return True
 
@@ -295,12 +329,14 @@ class HRBot(commands.Bot):
         channel_id: int,
         user_map: dict[str, str],
         ticket_channel_id: int | None = None,
+        handoff_channel_id: int | None = None,
     ) -> None:
         super().__init__(command_prefix=commands.when_mentioned, intents=discord.Intents.default())
         self.guild_id = guild_id
         self.channel_id = channel_id
         self.user_map = user_map
         self.ticket_channel_id = ticket_channel_id
+        self.handoff_channel_id = handoff_channel_id
         self.graph = build_graph()
         # Discord user ID -> monotonic time until which the /verify check counts. Memory only.
         self.verified_until: dict[int, float] = {}
@@ -366,10 +402,14 @@ def main() -> None:
     ticket_channel_id = os.getenv("DISCORD_HR_TICKET_CHANNEL_ID", "").strip()
     if ticket_channel_id and not ticket_channel_id.isdecimal():
         raise SystemExit("DISCORD_HR_TICKET_CHANNEL_ID must be a channel ID.")
+    handoff_channel_id = os.getenv("DISCORD_HR_HANDOFF_CHANNEL_ID", "").strip()
+    if handoff_channel_id and not handoff_channel_id.isdecimal():
+        raise SystemExit("DISCORD_HR_HANDOFF_CHANNEL_ID must be a channel ID.")
 
     HRBot(
         int(guild_id),
         int(channel_id),
         user_map,
         ticket_channel_id=int(ticket_channel_id) if ticket_channel_id else None,
+        handoff_channel_id=int(handoff_channel_id) if handoff_channel_id else None,
     ).run(token)
