@@ -46,8 +46,8 @@ General policy questions, such as wedding leave, need no `/verify`.
 Payslips belong to Payroll, not HR. For this demo, payslips are the only topic handed to another group's agent.
 
 1. In `#hr-helpdesk`, use `/ask`: `Can I see my payslip?` (German: `Kann ich meine Gehaltsabrechnung sehen?`). No `/verify` is needed because no personal data is shown.
-2. If `DISCORD_HR_HANDOFF_CHANNEL_ID` is set, the bot posts in that private channel: `📨 Hand-off PAY-0001 · target: Payroll · topic: payslip`. The post has no employee ID and no question text.
-3. The asker gets a private reply with the AI notice: "Payslips are handled by Payroll, so I left your request for Payroll under reference PAY-0001. No Payroll agent is connected in this demo yet."
+2. If `DISCORD_HR_HANDOFF_CHANNEL_ID` is set, the bot posts in that private channel: `📨 Hand-off PAY-<interaction ID> · target: Payroll · topic: payslip`. The post has no employee ID and no question text.
+3. The asker gets a private reply with the AI notice: "Payslips are handled by Payroll, so I left your request for Payroll under reference PAY-<interaction ID>. The reference matches the channel post. No Payroll agent is connected in this demo yet."
 4. Without the channel, or if the post fails, the asker gets the usual private "Payslip details are not part of this demo. Please contact HR." and nothing is said about Payroll.
 
 ## AI notice and request log

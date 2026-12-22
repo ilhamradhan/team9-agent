@@ -28,7 +28,6 @@ from hr_agent.workflow import (
 logger = logging.getLogger(__name__)
 REGISTRATION_DENIAL = "This HR demo is available to registered Team9 members only."
 AUDIT_LOG_FILE = PROJECT_ROOT / "logs" / "personal_requests.jsonl"
-HANDOFF_LOG_FILE = PROJECT_ROOT / "logs" / "agent_handoffs.jsonl"
 VERIFIED_SECONDS = 15 * 60
 # Topics owned by another group's agent. For the demo only payslips go to Payroll.
 HANDOFF_TARGETS = {"payslip": "Payroll"}
@@ -83,28 +82,6 @@ def log_personal_request(**fields: object) -> None:
             log_file.write(json.dumps(entry, ensure_ascii=False) + "\n")
     except OSError:
         logger.exception("Could not write the personal request log")
-
-
-def next_handoff_reference() -> str:
-    existing = (
-        HANDOFF_LOG_FILE.read_text(encoding="utf-8").splitlines()
-        if HANDOFF_LOG_FILE.exists()
-        else []
-    )
-    return f"PAY-{len([line for line in existing if line.strip()]) + 1:04d}"
-
-
-def save_handoff(reference: str, target: str, topic: str) -> None:
-    """Record a hand-off with target, topic and reference only: no employee ID, no question."""
-    entry = {
-        "reference": reference,
-        "time": datetime.now(timezone.utc).isoformat(timespec="seconds"),
-        "target": target,
-        "topic": topic,
-    }
-    HANDOFF_LOG_FILE.parent.mkdir(parents=True, exist_ok=True)
-    with HANDOFF_LOG_FILE.open("a", encoding="utf-8") as log_file:
-        log_file.write(json.dumps(entry, ensure_ascii=False) + "\n")
 
 
 def parse_discord_user_map(value: str) -> dict[str, str]:
@@ -233,7 +210,7 @@ class AskHRModal(discord.ui.Modal, title="Ask HR"):
                 )
             topic = result.get("personal_topic", "")
             if intent == "personal" and topic in HANDOFF_TARGETS:
-                reference = await self._hand_off(topic)
+                reference = await self._hand_off(topic, interaction.id)
                 if reference:
                     template = HANDOFF_REPLY_DE if language == "de" else HANDOFF_REPLY
                     answer = template.format(reference=reference)
@@ -285,19 +262,18 @@ class AskHRModal(discord.ui.Modal, title="Ask HR"):
             self.bot.ticket_channel_id, message, f"ticket {result['ticket_id']}"
         )
 
-    async def _hand_off(self, topic: str) -> str | None:
-        """Leave a request for another group's agent. Return the reference only if the post worked."""
+    async def _hand_off(self, topic: str, interaction_id: int) -> str | None:
+        """Leave a request for another group's agent. Return the reference only if the post worked.
+
+        The reference is the Discord interaction ID, so it is unique without a counter or log.
+        """
         target = HANDOFF_TARGETS[topic]
-        reference = next_handoff_reference()
+        reference = f"PAY-{interaction_id}"
         message = f"📨 Hand-off **{reference}** · target: {target} · topic: {topic}"
         if not await self._post_to_channel(
             self.bot.handoff_channel_id, message, f"hand-off {reference}"
         ):
             return None
-        try:
-            save_handoff(reference, target, topic)
-        except OSError:
-            logger.exception("Could not save hand-off %s", reference)
         return reference
 
     async def _post_to_channel(self, channel_id: int | None, message: str, label: str) -> bool:
